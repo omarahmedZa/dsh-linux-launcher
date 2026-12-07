@@ -198,7 +198,7 @@ open_url() {
 }
 
 resolve_dsh() {
-  local candidate
+  local best candidate
   DSH_BIN=$(command -v dsh 2>/dev/null || true)
   if [ -n "$DSH_BIN" ]; then
     return 0
@@ -215,13 +215,18 @@ resolve_dsh() {
     fi
   fi
 
-  for candidate in "$NVM_DIR"/versions/node/*/bin/dsh; do
-    [ -x "$candidate" ] || continue
-    DSH_BIN=$candidate
-    PATH="$(dirname "$candidate"):$PATH"
+  best=$(
+    for candidate in "$NVM_DIR"/versions/node/*/bin/dsh; do
+      [ -e "$candidate" ] || continue
+      printf '%s\n' "$candidate"
+    done | sort -V | tail -n 1
+  )
+  if [ -n "$best" ] && [ -x "$best" ]; then
+    DSH_BIN=$best
+    PATH="$(dirname "$best"):$PATH"
     export PATH
     return 0
-  done
+  fi
 
   return 1
 }

@@ -25,6 +25,7 @@ new_env() {
   export BROWSER_LOG="$case_dir/browser.log"
   export FAKE_DSH_COUNT="$case_dir/dsh-count"
   export FAKE_DSH_PIDFILE="$case_dir/dsh-pid"
+  export FAKE_DSH_PATH_LOG="$case_dir/dsh-paths"
   export FAKE_DSH_MODE=ok
   export FAKE_DSH_DELAY=0
   export DSH_LAUNCH_TIMEOUT=30
@@ -37,6 +38,7 @@ new_env() {
   mkdir -p "$HOME" "$case_dir/bin" "$XDG_STATE_HOME"
   : >"$BROWSER_LOG"
   : >"$FAKE_DSH_COUNT"
+  : >"$FAKE_DSH_PATH_LOG"
   ln -s "$HELPERS/fake-dsh" "$case_dir/bin/dsh"
   export BROWSER="$HELPERS/fake-browser"
   export PATH="$case_dir/bin:/usr/bin:/bin"
@@ -232,6 +234,17 @@ t_nvm_only_path() {
   [ "$(dsh_calls)" -eq 1 ]
 }
 
+t_nvm_prefers_newest() {
+  local v20="$HOME/.nvm/versions/node/v20.0.0/bin"
+  local v26="$HOME/.nvm/versions/node/v26.13.1/bin"
+  mkdir -p "$v20" "$v26"
+  ln -s "$HELPERS/fake-dsh" "$v20/dsh"
+  ln -s "$HELPERS/fake-dsh" "$v26/dsh"
+  export PATH="/usr/bin:/bin"
+  "$LAUNCHER" >/dev/null
+  grep -q "v26.13.1/bin/dsh" "$FAKE_DSH_PATH_LOG"
+}
+
 t_dsh_dies_before_url() {
   local out status
   export FAKE_DSH_MODE=fail
@@ -354,6 +367,7 @@ run_case "stale pid is not killed" t_stale_pid_not_killed
 run_case "boot-id mismatch is not killed" t_boot_mismatch_not_killed
 run_case "legacy pid file without boot id is not killed" t_legacy_pid_file_not_killed
 run_case "nvm-only PATH resolves dsh" t_nvm_only_path
+run_case "nvm prefers the newest Node" t_nvm_prefers_newest
 run_case "dsh dying before a URL fails fast" t_dsh_dies_before_url
 run_case "a non-DSH URL in the log is not poisoned" t_error_url_not_poisoned
 run_case "timeout stops the orphan process" t_timeout_kills_orphan

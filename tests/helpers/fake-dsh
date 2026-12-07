@@ -13,6 +13,9 @@ fi
 
 printf 'x\n' >>"$FAKE_DSH_COUNT"
 printf '%s\n' "$$" >"$FAKE_DSH_PIDFILE"
+if [ -n "${FAKE_DSH_PATH_LOG:-}" ]; then
+  printf '%s\n' "$0" >>"$FAKE_DSH_PATH_LOG"
+fi
 
 announce() {
   printf 'dsh web: http://127.0.0.1:%s/?token=test\n' "$FAKE_PORT"
