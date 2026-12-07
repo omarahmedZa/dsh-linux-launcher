@@ -19,6 +19,7 @@ new_env() {
   export PREFIX
   export NPM_LOG="$case_dir/npm.log"
   export NVM_DIR="$HOME/.nvm"
+  export DSH_NODE_BASE="$case_dir/system-node"
   unset BROWSER
   : >"$NPM_LOG"
   mkdir -p "$HOME" "$case_dir/bin" "$PREFIX"

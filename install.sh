@@ -214,7 +214,9 @@ node_supported_any() {
   if [ -x "$DSH_NODE_BASE/bin/node" ] && node_bin_supported "$DSH_NODE_BASE/bin/node"; then
     return 0
   fi
-  if [ -x /usr/local/bin/node ] && node_bin_supported /usr/local/bin/node; then
+  if [ "$DSH_NODE_BASE" = "/usr/local" ] &&
+    [ -x /usr/local/bin/node ] &&
+    node_bin_supported /usr/local/bin/node; then
     return 0
   fi
   for candidate in "$nvm_dir"/versions/node/*/bin/node; do
@@ -231,8 +233,7 @@ dsh_available() {
   fi
   for candidate in \
     "$DSH_NODE_BASE/bin/dsh" \
-    "$nvm_dir"/versions/node/*/bin/dsh \
-    /usr/local/bin/dsh; do
+    "$nvm_dir"/versions/node/*/bin/dsh; do
     [ -x "$candidate" ] && return 0
   done
   return 1
