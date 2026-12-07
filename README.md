@@ -19,9 +19,11 @@ proper menu entry, and a clean lifecycle.
 - A browser (`xdg-open` is used by default)
 - `bash`, `curl`, `flock`, and `setsid` (standard on desktop Linux)
 
+Missing Node, `dsh`, and common system tools can be installed by the installer
+itself. A browser is detected but never installed automatically.
+
 The launcher finds Node installed through nvm even when the desktop session
-never sourced your shell rc files, and the installer warns when `node` or
-`dsh` is missing or the Node version is too old.
+never sourced your shell rc files.
 
 ## Install
 
@@ -31,11 +33,27 @@ cd dsh-linux-launcher
 ./install.sh
 ```
 
-If `dsh` is not installed yet:
+If requirements are missing and you are in a terminal, the installer asks how
+to install them:
 
-```bash
-./install.sh --install-dsh
 ```
+Missing requirements: Node 24.22.3+, dsh, notify-send
+  1) User-local (recommended): Node via nvm, dsh via npm
+  2) System-wide: Node in /usr/local, dsh via sudo
+  3) Skip dependency installation
+Choice [1]:
+```
+
+- **1 — User-local:** installs nvm into `~/.nvm` if needed, Node 26.13.1 under
+  nvm, and `dsh` with that Node. `apt-get` is used only for missing system
+  commands, after confirmation.
+- **2 — System-wide:** installs the official Node 26.13.1 tarball under
+  `/usr/local`, symlinks `node`/`npm` there, and installs `dsh` with `sudo npm`.
+- **3 — Skip:** installs only the launcher and prints what is missing.
+
+Non-interactive runs default to user-local mode. Use `--deps=system` or
+`--deps=none` to choose explicitly, and `--yes` to authorize `sudo apt-get`
+without a prompt.
 
 Then search for **DSH** in your apps menu, or run:
 
@@ -54,15 +72,20 @@ reuse the running server and open the existing URL immediately.
 | Option | Meaning |
 | --- | --- |
 | `--prefix DIR` | Install under `DIR` instead of `~/.local` |
-| `--install-dsh` | Run `npm install -g @deepseek-ai/dsh` after installing |
+| `--deps user\|system\|none` | Install missing requirements (default: ask) |
+| `--no-deps` | Alias for `--deps=none` |
+| `--yes` | Run `sudo apt-get install` without asking |
+| `--install-dsh` | Reinstall `dsh` with the selected Node |
 | `--keep-legacy` | Keep the old `deepseek-harness` launcher, entry, and icons |
 | `--uninstall` | Stop the server and remove the files this installer owns |
 | `--help` | Show usage |
 
-The installer never uses `sudo`. When installing to the default `~/.local`
-prefix, it replaces the older ad-hoc `deepseek-harness` launcher, menu entry,
-and icons (after backing them up as `*.bak-<timestamp>`) so search shows a
-single entry. It honors `XDG_DATA_HOME` for the menu and icon destinations.
+The installer will not run `sudo` unless you select system-wide mode, choose to
+install missing system commands, pass `--yes`, or force `dsh` installation in
+system mode. When installing to the default `~/.local` prefix, it replaces the
+older ad-hoc `deepseek-harness` launcher, menu entry, and icons (after backing
+them up as `*.bak-<timestamp>`) so search shows a single entry, and honors
+`XDG_DATA_HOME` for the menu and icon destinations.
 
 A custom `--prefix` leaves the real menu untouched and installs entirely under
 `$PREFIX/share`. To make a custom prefix visible in the menu, add
@@ -94,6 +117,8 @@ The desktop entry also provides a **Stop DSH** action.
   ID, so a stale PID from this boot or a previous one is never signalled.
 - If startup times out, the launcher stops the server's process group before
   clearing state instead of leaving an untracked process behind.
+- Each launch sets a unique `DSH_LAUNCH_ID` for the server; `--stop` also finds
+  processes that detached into their own systemd session.
 - Restarts rotate the previous log to `web.log.1` instead of deleting it.
 
 ## Troubleshooting
