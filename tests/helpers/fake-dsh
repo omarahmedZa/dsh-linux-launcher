@@ -40,6 +40,12 @@ case "${FAKE_DSH_MODE:-ok}" in
   hang)
     exec sleep 3600
     ;;
+  detach)
+    setsid sleep 3600 &
+    printf '%s\n' "$!" >"${FAKE_DSH_DETACHED_PID:-/dev/null}"
+    announce
+    serve
+    ;;
   delay)
     sleep "${FAKE_DSH_DELAY:-1}"
     announce

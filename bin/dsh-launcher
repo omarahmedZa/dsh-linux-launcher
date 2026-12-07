@@ -13,6 +13,7 @@ APP_NAME="DSH"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dsh"
 PID_FILE="$STATE_DIR/web.pid"
 URL_FILE="$STATE_DIR/web.url"
+LAUNCH_ID_FILE="$STATE_DIR/web.launch-id"
 LOG_FILE="$STATE_DIR/web.log"
 LOCK_FILE="$STATE_DIR/launch.lock"
 BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)
@@ -143,8 +144,42 @@ kill_group() {
   kill "-$signal" -- "-$pid" 2>/dev/null || kill "-$signal" "$pid" 2>/dev/null || true
 }
 
+pids_with_launch_id() {
+  local id=$1 proc pid
+  for proc in /proc/[0-9]*; do
+    pid=${proc#/proc/}
+    [ "$pid" = "$$" ] && continue
+    [ -r "$proc/environ" ] || continue
+    if { tr '\0' '\n' <"$proc/environ"; } 2>/dev/null | grep -qx "DSH_LAUNCH_ID=$id"; then
+      printf '%s\n' "$pid"
+    fi
+  done
+}
+
+# Real dsh can detach into its own session under systemd, so the leader PID
+# and its group are not enough. Every process started for this launch inherits
+# DSH_LAUNCH_ID; find them by that marker and stop them.
+stop_by_launch_id() {
+  local id=$1 pid found=0
+  [ -n "$id" ] || return 0
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    kill -TERM "$pid" 2>/dev/null || true
+    found=1
+  done < <(pids_with_launch_id "$id")
+  [ "$found" -eq 1 ] || return 0
+  sleep 0.5
+  while IFS= read -r pid; do
+    [ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null || true
+  done < <(pids_with_launch_id "$id")
+}
+
 stop_server() {
-  local pid start boot i
+  local pid start boot launch_id i
+  launch_id=""
+  if [ -s "$LAUNCH_ID_FILE" ]; then
+    launch_id=$(head -n 1 "$LAUNCH_ID_FILE")
+  fi
   if read_state; then
     pid=$STATE_PID
     start=$STATE_START
@@ -164,7 +199,8 @@ stop_server() {
       fi
     fi
   fi
-  rm -f "$PID_FILE" "$URL_FILE"
+  stop_by_launch_id "$launch_id"
+  rm -f "$PID_FILE" "$URL_FILE" "$LAUNCH_ID_FILE"
   return 0
 }
 
@@ -232,7 +268,7 @@ resolve_dsh() {
 }
 
 start_server() {
-  local pid start url i iterations
+  local pid start url i iterations launch_id
   mkdir -p "$STATE_DIR" || {
     fail "Cannot create state directory: $STATE_DIR"
     return 1
@@ -265,7 +301,11 @@ start_server() {
   : >"$LOG_FILE"
   chmod 600 "$LOG_FILE" 2>/dev/null || true
 
-  setsid "$DSH_BIN" web --no-open >>"$LOG_FILE" 2>&1 </dev/null 9>&- &
+  launch_id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || printf '%s-%s\n' "$$" "$(date +%s)")
+  printf '%s\n' "$launch_id" >"$LAUNCH_ID_FILE"
+  chmod 600 "$LAUNCH_ID_FILE" 2>/dev/null || true
+
+  DSH_LAUNCH_ID="$launch_id" setsid "$DSH_BIN" web --no-open >>"$LOG_FILE" 2>&1 </dev/null 9>&- &
   pid=$!
   start=$(process_starttime "$pid" 2>/dev/null || true)
   printf '%s %s %s\n' "$pid" "${start:-0}" "$BOOT_ID" >"$PID_FILE"
@@ -302,7 +342,8 @@ start_server() {
       kill_group "$pid" KILL
     fi
   fi
-  rm -f "$PID_FILE" "$URL_FILE"
+  stop_by_launch_id "$launch_id"
+  rm -f "$PID_FILE" "$URL_FILE" "$LAUNCH_ID_FILE"
   fail "Failed to start. See $LOG_FILE"
   return 1
 }

@@ -354,6 +354,16 @@ t_log_rotated() {
   [ -f "$XDG_STATE_HOME/dsh/web.log.1" ]
 }
 
+t_stop_detached_child() {
+  local detached
+  export FAKE_DSH_MODE=detach
+  export FAKE_DSH_DETACHED_PID="$case_dir/detached.pid"
+  "$LAUNCHER" >/dev/null
+  detached=$(cat "$FAKE_DSH_DETACHED_PID")
+  "$LAUNCHER" --stop
+  wait_for_death "$detached"
+}
+
 run_case "help exits 0 and prints usage" t_help
 run_case "unknown flag exits 2" t_unknown_flag
 run_case "status without server exits 1" t_status_stopped
@@ -375,6 +385,7 @@ run_case "a 401 URL is not reused" t_unauthorized_url_not_reused
 run_case "reuse works without dsh on PATH" t_reuse_without_dsh
 run_case "browser failure still prints the URL" t_browser_failure_prints_url
 run_case "log is rotated on restart" t_log_rotated
+run_case "stop kills a detached child" t_stop_detached_child
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
