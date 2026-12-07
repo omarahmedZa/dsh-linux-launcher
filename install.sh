@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Install the DSH launcher for the current user. No sudo required.
 #
-# Installs:
-#   $PREFIX/bin/dsh-launcher
-#   $PREFIX/share/applications/dsh.desktop
-#   $PREFIX/share/icons/hicolor/{scalable,512x512}/apps/dsh.*
-#
 # Run from a checkout of the repository.
 
 set -euo pipefail
 
 APP_NAME="DSH"
 VERSION="1.0"
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+SRC=${BASH_SOURCE[0]:-$0}
+if [ ! -f "$SRC" ]; then
+  printf 'install.sh: run this script from a full checkout, for example: ./install.sh\n' >&2
+  exit 1
+fi
+SCRIPT_DIR=$(cd -- "$(dirname -- "$SRC")" && pwd)
 
 PREFIX="${HOME}/.local"
 DO_UNINSTALL=0
@@ -28,7 +29,7 @@ Install the DSH launcher for the current user. No sudo required.
 Options:
   --prefix DIR    Install under DIR (default: ~/.local)
   --install-dsh   Run `npm install -g @deepseek-ai/dsh` after installing
-  --keep-legacy   Keep the old deepseek-harness launcher and menu entry
+  --keep-legacy   Keep the old deepseek-harness launcher, entry, and icons
   --uninstall     Remove files installed by this script
   --help, -h      Show this help and exit
 EOF
@@ -91,29 +92,37 @@ esac
 PREFIX=${PREFIX%/}
 [ -n "$PREFIX" ] || die "Invalid prefix: /"
 
-BIN_DIR="$PREFIX/bin"
-APP_DIR="$PREFIX/share/applications"
-ICON_SCALABLE_DIR="$PREFIX/share/icons/hicolor/scalable/apps"
-ICON_512_DIR="$PREFIX/share/icons/hicolor/512x512/apps"
-
-LAUNCHER="$BIN_DIR/dsh-launcher"
-DESKTOP_FILE="$APP_DIR/dsh.desktop"
-ICON_SVG="$ICON_SCALABLE_DIR/dsh.svg"
-ICON_PNG="$ICON_512_DIR/dsh.png"
-
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 case "$data_home" in
   /*) ;;
   *) data_home="$HOME/.local/share" ;;
 esac
 
+# The default prefix installs into the user's XDG data directory so a custom
+# XDG_DATA_HOME still shows the menu entry. Custom prefixes stay self-contained.
+if [ "$PREFIX" = "$HOME/.local" ]; then
+  SHARE_DIR="$data_home"
+else
+  SHARE_DIR="$PREFIX/share"
+fi
+
+BIN_DIR="$PREFIX/bin"
+APP_DIR="$SHARE_DIR/applications"
+ICON_SCALABLE_DIR="$SHARE_DIR/icons/hicolor/scalable/apps"
+ICON_512_DIR="$SHARE_DIR/icons/hicolor/512x512/apps"
+
+LAUNCHER="$BIN_DIR/dsh-launcher"
+DESKTOP_FILE="$APP_DIR/dsh.desktop"
+ICON_SVG="$ICON_SCALABLE_DIR/dsh.svg"
+ICON_PNG="$ICON_512_DIR/dsh.png"
+
 refresh_caches() {
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
   fi
   if command -v gtk-update-icon-cache >/dev/null 2>&1 \
-    && [ -f "$PREFIX/share/icons/hicolor/index.theme" ]; then
-    gtk-update-icon-cache -f -t "$PREFIX/share/icons/hicolor" >/dev/null 2>&1 || true
+    && [ -d "$SHARE_DIR/icons/hicolor" ]; then
+    gtk-update-icon-cache -f -t "$SHARE_DIR/icons/hicolor" >/dev/null 2>&1 || true
   fi
 }
 
@@ -131,9 +140,36 @@ require_source() {
   [ -f "$1" ] || die "Missing source file: $1 (run install.sh from a full checkout)"
 }
 
+version_ge() {
+  [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$2" ]
+}
+
+node_version_supported() {
+  local raw version major
+  raw=$(node --version 2>/dev/null) || return 1
+  version=${raw#v}
+  major=${version%%.*}
+  case "$major" in
+    24) version_ge "$version" "24.22.3" ;;
+    26 | 27 | 28 | 29 | 30) version_ge "$version" "26.13.1" ;;
+    *) return 1 ;;
+  esac
+}
+
+quote_exec() {
+  # shellcheck disable=SC2016 # the backtick is a literal sed expression
+  printf '%s' "$1" | sed \
+    -e 's/\\/\\\\/g' \
+    -e 's/"/\\"/g' \
+    -e 's/`/\\`/g' \
+    -e 's/\$/\\$/g' \
+    -e 's/%/%%/g'
+}
+
 render_desktop_file() {
-  local escaped_exec
-  escaped_exec=$(printf '%s' "$LAUNCHER" | sed 's/[&|]/\\&/g')
+  local quoted escaped_exec
+  quoted="\"$(quote_exec "$LAUNCHER")\""
+  escaped_exec=$(printf '%s' "$quoted" | sed 's/[\\&|]/\\&/g')
   sed \
     -e "s|@EXEC@|$escaped_exec|g" \
     -e "s|@ICON@|dsh|g" \
@@ -163,8 +199,10 @@ remove_legacy() {
   local stamp n path backup
   stamp=$(date +%Y%m%d%H%M%S)
   for path in \
-    "$HOME/.local/bin/deepseek-harness" \
-    "$data_home/applications/deepseek-harness.desktop"; do
+    "$BIN_DIR/deepseek-harness" \
+    "$APP_DIR/deepseek-harness.desktop" \
+    "$ICON_SCALABLE_DIR/deepseek-harness.svg" \
+    "$ICON_512_DIR/deepseek-harness.png"; do
     if [ -e "$path" ] || [ -L "$path" ]; then
       backup="$path.bak-$stamp"
       n=1
@@ -187,9 +225,13 @@ install_files
 remove_legacy
 refresh_caches
 
-if ! command -v dsh >/dev/null 2>&1; then
-  warn "dsh was not found on PATH. Install it with: npm install -g @deepseek-ai/dsh"
-  warn "The launcher also checks nvm's node bins at startup."
+if command -v node >/dev/null 2>&1; then
+  if ! node_version_supported; then
+    warn "Node $(node --version 2>/dev/null) does not satisfy DSH's requirement."
+    warn "Install Node 24.22.3+ in the 24.x series, or 26.13.1+."
+  fi
+else
+  warn "Node.js was not found. DSH requires Node 24.22.3+ in the 24.x series, or 26.13.1+."
 fi
 
 if [ "$INSTALL_DSH" -eq 1 ]; then
@@ -198,6 +240,12 @@ if [ "$INSTALL_DSH" -eq 1 ]; then
   fi
   printf 'Installing @deepseek-ai/dsh...\n'
   npm install -g @deepseek-ai/dsh || die "npm install failed."
+  if ! command -v dsh >/dev/null 2>&1; then
+    warn "dsh was installed but is not on PATH yet; the launcher checks nvm bins at startup."
+  fi
+elif ! command -v dsh >/dev/null 2>&1; then
+  warn "dsh was not found on PATH. Install it with: npm install -g @deepseek-ai/dsh"
+  warn "The launcher also checks nvm's node bins at startup."
 fi
 
 printf 'Installed %s to %s\n' "$APP_NAME" "$PREFIX"

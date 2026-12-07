@@ -20,7 +20,8 @@ proper menu entry, and a clean lifecycle.
 - `bash`, `curl`, `flock`, and `setsid` (standard on desktop Linux)
 
 The launcher finds Node installed through nvm even when the desktop session
-never sourced your shell rc files.
+never sourced your shell rc files, and the installer warns when `node` or
+`dsh` is missing or the Node version is too old.
 
 ## Install
 
@@ -39,8 +40,11 @@ If `dsh` is not installed yet:
 Then search for **DSH** in your apps menu, or run:
 
 ```bash
-dsh-launcher
+~/.local/bin/dsh-launcher
 ```
+
+Most desktops add `~/.local/bin` to `PATH`; if yours does not, the absolute
+path above works immediately (or log out and back in).
 
 The first launch can take a few seconds while the server starts. Later launches
 reuse the running server and open the existing URL immediately.
@@ -51,14 +55,18 @@ reuse the running server and open the existing URL immediately.
 | --- | --- |
 | `--prefix DIR` | Install under `DIR` instead of `~/.local` |
 | `--install-dsh` | Run `npm install -g @deepseek-ai/dsh` after installing |
-| `--keep-legacy` | Keep the old `deepseek-harness` launcher and menu entry |
+| `--keep-legacy` | Keep the old `deepseek-harness` launcher, entry, and icons |
 | `--uninstall` | Stop the server and remove the files this installer owns |
 | `--help` | Show usage |
 
 The installer never uses `sudo`. When installing to the default `~/.local`
-prefix, it replaces the older ad-hoc `deepseek-harness` launcher and menu entry
-(after backing them up as `*.bak-<timestamp>`) so search shows a single entry.
-A custom `--prefix` leaves the real menu untouched.
+prefix, it replaces the older ad-hoc `deepseek-harness` launcher, menu entry,
+and icons (after backing them up as `*.bak-<timestamp>`) so search shows a
+single entry. It honors `XDG_DATA_HOME` for the menu and icon destinations.
+
+A custom `--prefix` leaves the real menu untouched and installs entirely under
+`$PREFIX/share`. To make a custom prefix visible in the menu, add
+`$PREFIX/share` to `XDG_DATA_DIRS` and refresh your menu.
 
 ## Launcher options
 
@@ -74,16 +82,19 @@ The desktop entry also provides a **Stop DSH** action.
 ## How it works
 
 - State lives in `${XDG_STATE_HOME:-~/.local/state}/dsh`:
-  `web.pid`, `web.url`, `web.log`, and `launch.lock`.
+  `web.pid`, `web.url`, `web.log`, `web.log.1`, and `launch.lock`.
 - A `flock` covers the reuse/start decision, so a double-click never starts two
   servers.
 - The launcher starts `setsid dsh web --no-open`, waits for the tokenized
-  localhost URL in the log, verifies it answers, then opens it with
-  `xdg-open`.
+  localhost URL on the `dsh web:` ready line, verifies that loopback URL and
+  its token answer with a 2xx/3xx response, then opens it with `xdg-open`.
 - `web.url` and `web.log` are created with mode `0600`; the URL contains an
   access token.
-- The PID file records the process start time from `/proc`, so a stale PID
-  reused by an unrelated process is never signalled.
+- The PID file records the process start time from `/proc` and the kernel boot
+  ID, so a stale PID from this boot or a previous one is never signalled.
+- If startup times out, the launcher stops the server's process group before
+  clearing state instead of leaving an untracked process behind.
+- Restarts rotate the previous log to `web.log.1` instead of deleting it.
 
 ## Troubleshooting
 
@@ -93,13 +104,15 @@ version satisfies DSH's requirement; the launcher searches
 `~/.nvm/versions/node/*/bin`.
 
 **The server does not start.** Read
-`~/.local/state/dsh/web.log`; the desktop notification and stderr point there.
+`${XDG_STATE_HOME:-~/.local/state}/dsh/web.log`; the desktop notification and
+stderr point there. The previous attempt is kept as `web.log.1`.
 
 **A launch seems stuck.** Clear stale state with `dsh-launcher --stop`, then try
-again. Port conflicts appear in the same log.
+again. A timeout already stops the server it started, so there should be no
+orphan left behind. Port conflicts appear in the same log.
 
-**The browser does not open.** Set `BROWSER=/path/to/browser`, or use
-`dsh-launcher --status` and open the printed URL manually.
+**The browser does not open.** Set `BROWSER=/path/to/browser`. When no browser
+can be opened, the launcher prints the URL so you can paste it manually.
 
 ## Uninstall
 

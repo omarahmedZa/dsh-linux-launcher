@@ -1,18 +1,49 @@
 #!/usr/bin/env bash
-# Stand-in for `dsh web --no-open`: records the call, prints a tokenized
-# localhost URL, then serves it until the launcher stops the process group.
+# Stand-in for `dsh web --no-open`. Modes let tests exercise startup failures.
 
 set -euo pipefail
 
-if [ "${1:-}" = "web" ]; then
-  : "${FAKE_DSH_COUNT:?FAKE_DSH_COUNT is not set}"
-  : "${FAKE_PORT:?FAKE_PORT is not set}"
-  printf 'x\n' >>"$FAKE_DSH_COUNT"
-  printf 'http://127.0.0.1:%s/?token=test\n' "$FAKE_PORT"
+if [ "${1:-}" != "web" ]; then
+  exit 0
+fi
+
+: "${FAKE_DSH_COUNT:?FAKE_DSH_COUNT is not set}"
+: "${FAKE_DSH_PIDFILE:?FAKE_DSH_PIDFILE is not set}"
+: "${FAKE_PORT:?FAKE_PORT is not set}"
+
+printf 'x\n' >>"$FAKE_DSH_COUNT"
+printf '%s\n' "$$" >"$FAKE_DSH_PIDFILE"
+
+announce() {
+  printf 'dsh web: http://127.0.0.1:%s/?token=test\n' "$FAKE_PORT"
+}
+
+serve() {
   if command -v python3 >/dev/null 2>&1; then
     exec python3 -m http.server "$FAKE_PORT" --bind 127.0.0.1
   fi
   exec sleep 3600
-fi
+}
 
-exit 0
+case "${FAKE_DSH_MODE:-ok}" in
+  fail)
+    printf 'dsh: fatal: cannot start\n' >&2
+    exit 1
+    ;;
+  error-url)
+    printf 'dsh: fatal: see http://127.0.0.1:%s/help for details\n' "$FAKE_PORT"
+    serve
+    ;;
+  hang)
+    exec sleep 3600
+    ;;
+  delay)
+    sleep "${FAKE_DSH_DELAY:-1}"
+    announce
+    serve
+    ;;
+  *)
+    announce
+    serve
+    ;;
+esac

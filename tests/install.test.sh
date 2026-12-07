@@ -39,16 +39,26 @@ run_case() {
   fi
 }
 
+share_dir() {
+  if [ "$PREFIX" = "$HOME/.local" ]; then
+    printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}"
+  else
+    printf '%s\n' "$PREFIX/share"
+  fi
+}
+
 install_app() {
   bash "$INSTALLER" --prefix "$PREFIX" "$@"
 }
 
 assert_files() {
+  local share
+  share=$(share_dir)
   [ -x "$PREFIX/bin/dsh-launcher" ]
-  [ -f "$PREFIX/share/applications/dsh.desktop" ]
-  [ -f "$PREFIX/share/icons/hicolor/scalable/apps/dsh.svg" ]
-  [ -f "$PREFIX/share/icons/hicolor/512x512/apps/dsh.png" ]
-  [ "$(stat -c '%a' "$PREFIX/share/applications/dsh.desktop")" = "644" ]
+  [ -f "$share/applications/dsh.desktop" ]
+  [ -f "$share/icons/hicolor/scalable/apps/dsh.svg" ]
+  [ -f "$share/icons/hicolor/512x512/apps/dsh.png" ]
+  [ "$(stat -c '%a' "$share/applications/dsh.desktop")" = "644" ]
 }
 
 t_help() {
@@ -56,10 +66,12 @@ t_help() {
 }
 
 t_install_files() {
+  local share
+  share=$(share_dir)
   install_app
   assert_files
-  grep -qx "Exec=$PREFIX/bin/dsh-launcher" "$PREFIX/share/applications/dsh.desktop"
-  grep -qx "Icon=dsh" "$PREFIX/share/applications/dsh.desktop"
+  grep -qx "Exec=\"$PREFIX/bin/dsh-launcher\"" "$share/applications/dsh.desktop"
+  grep -qx "Icon=dsh" "$share/applications/dsh.desktop"
 }
 
 t_idempotent() {
@@ -113,9 +125,11 @@ EOF
 }
 
 t_update_desktop_exec() {
+  local share
+  share=$(share_dir)
   install_app
-  grep -qx "Exec=$PREFIX/bin/dsh-launcher" "$PREFIX/share/applications/dsh.desktop"
-  grep -qx "Exec=$PREFIX/bin/dsh-launcher --stop" "$PREFIX/share/applications/dsh.desktop"
+  grep -qx "Exec=\"$PREFIX/bin/dsh-launcher\"" "$share/applications/dsh.desktop"
+  grep -qx "Exec=\"$PREFIX/bin/dsh-launcher\" --stop" "$share/applications/dsh.desktop"
 }
 
 t_uninstall_owned_only() {
@@ -125,9 +139,9 @@ t_uninstall_owned_only() {
   : >"$HOME/.dsh/sessions/keep-me"
   bash "$INSTALLER" --prefix "$PREFIX" --uninstall
   [ ! -e "$PREFIX/bin/dsh-launcher" ]
-  [ ! -e "$PREFIX/share/applications/dsh.desktop" ]
-  [ ! -e "$PREFIX/share/icons/hicolor/scalable/apps/dsh.svg" ]
-  [ ! -e "$PREFIX/share/icons/hicolor/512x512/apps/dsh.png" ]
+  [ ! -e "$(share_dir)/applications/dsh.desktop" ]
+  [ ! -e "$(share_dir)/icons/hicolor/scalable/apps/dsh.svg" ]
+  [ ! -e "$(share_dir)/icons/hicolor/512x512/apps/dsh.png" ]
   [ -e "$PREFIX/bin/unrelated-tool" ]
   [ -e "$HOME/.dsh/sessions/keep-me" ]
 }
@@ -143,26 +157,30 @@ t_uninstall_preserves_dsh_home() {
 t_legacy_replaced() {
   PREFIX="$HOME/.local"
   export PREFIX
-  mkdir -p "$HOME/.local/bin" "$XDG_DATA_HOME/applications"
+  local share
+  share=$(share_dir)
+  mkdir -p "$HOME/.local/bin" "$share/applications"
   : >"$HOME/.local/bin/deepseek-harness"
-  : >"$XDG_DATA_HOME/applications/deepseek-harness.desktop"
+  : >"$share/applications/deepseek-harness.desktop"
   install_app
   [ ! -e "$HOME/.local/bin/deepseek-harness" ]
-  [ ! -e "$XDG_DATA_HOME/applications/deepseek-harness.desktop" ]
+  [ ! -e "$share/applications/deepseek-harness.desktop" ]
   ls "$HOME/.local/bin"/deepseek-harness.bak-* >/dev/null
-  ls "$XDG_DATA_HOME/applications"/deepseek-harness.desktop.bak-* >/dev/null
-  [ -f "$PREFIX/share/applications/dsh.desktop" ]
+  ls "$share/applications"/deepseek-harness.desktop.bak-* >/dev/null
+  [ -f "$share/applications/dsh.desktop" ]
 }
 
 t_keep_legacy() {
   PREFIX="$HOME/.local"
   export PREFIX
-  mkdir -p "$HOME/.local/bin" "$XDG_DATA_HOME/applications"
+  local share
+  share=$(share_dir)
+  mkdir -p "$HOME/.local/bin" "$share/applications"
   : >"$HOME/.local/bin/deepseek-harness"
-  : >"$XDG_DATA_HOME/applications/deepseek-harness.desktop"
+  : >"$share/applications/deepseek-harness.desktop"
   install_app --keep-legacy
   [ -e "$HOME/.local/bin/deepseek-harness" ]
-  [ -e "$XDG_DATA_HOME/applications/deepseek-harness.desktop" ]
+  [ -e "$share/applications/deepseek-harness.desktop" ]
 }
 
 t_custom_prefix_keeps_legacy() {
@@ -176,6 +194,94 @@ t_custom_prefix_keeps_legacy() {
   if ls "$HOME/.local/bin"/deepseek-harness.bak-* >/dev/null 2>&1; then
     return 1
   fi
+}
+
+t_legacy_icons_removed() {
+  PREFIX="$HOME/.local"
+  export PREFIX
+  local share
+  share=$(share_dir)
+  mkdir -p "$share/icons/hicolor/scalable/apps" "$share/icons/hicolor/512x512/apps"
+  : >"$share/icons/hicolor/scalable/apps/deepseek-harness.svg"
+  : >"$share/icons/hicolor/512x512/apps/deepseek-harness.png"
+  install_app
+  [ ! -e "$share/icons/hicolor/scalable/apps/deepseek-harness.svg" ]
+  [ ! -e "$share/icons/hicolor/512x512/apps/deepseek-harness.png" ]
+  ls "$share/icons/hicolor/scalable/apps"/deepseek-harness.svg.bak-* >/dev/null
+  ls "$share/icons/hicolor/512x512/apps"/deepseek-harness.png.bak-* >/dev/null
+}
+
+t_xdg_data_home() {
+  export XDG_DATA_HOME="$HOME/data"
+  PREFIX="$HOME/.local"
+  export PREFIX
+  mkdir -p "$XDG_DATA_HOME/applications" "$HOME/.local/bin"
+  : >"$XDG_DATA_HOME/applications/deepseek-harness.desktop"
+  : >"$HOME/.local/bin/deepseek-harness"
+  install_app
+  [ -f "$XDG_DATA_HOME/applications/dsh.desktop" ]
+  [ -f "$XDG_DATA_HOME/icons/hicolor/scalable/apps/dsh.svg" ]
+  [ -f "$XDG_DATA_HOME/icons/hicolor/512x512/apps/dsh.png" ]
+  [ ! -e "$HOME/.local/share/applications/dsh.desktop" ]
+  [ ! -e "$XDG_DATA_HOME/applications/deepseek-harness.desktop" ]
+  grep -qx "Exec=\"$HOME/.local/bin/dsh-launcher\"" "$XDG_DATA_HOME/applications/dsh.desktop"
+  bash "$INSTALLER" --prefix "$PREFIX" --uninstall
+  [ ! -e "$XDG_DATA_HOME/applications/dsh.desktop" ]
+}
+
+t_spaced_prefix() {
+  PREFIX="$case_dir/my prefix"
+  export PREFIX
+  install_app
+  grep -qx "Exec=\"$PREFIX/bin/dsh-launcher\"" "$PREFIX/share/applications/dsh.desktop"
+  grep -qx "Exec=\"$PREFIX/bin/dsh-launcher\" --stop" "$PREFIX/share/applications/dsh.desktop"
+}
+
+t_icon_cache_refresh() {
+  local log="$case_dir/icon-cache.log"
+  cat >"$case_dir/bin/gtk-update-icon-cache" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$ICON_CACHE_LOG"
+EOF
+  chmod +x "$case_dir/bin/gtk-update-icon-cache"
+  export ICON_CACHE_LOG="$log"
+  install_app
+  grep -q -- "-f -t" "$log"
+  grep -q "icons/hicolor" "$log"
+}
+
+t_node_old_warns() {
+  local out
+  cat >"$case_dir/bin/node" <<'EOF'
+#!/usr/bin/env bash
+echo v20.0.0
+EOF
+  chmod +x "$case_dir/bin/node"
+  out=$(install_app 2>&1)
+  grep -q "Node 24.22.3" <<<"$out"
+}
+
+t_node_ok_no_warning() {
+  local out
+  cat >"$case_dir/bin/node" <<'EOF'
+#!/usr/bin/env bash
+echo v26.13.1
+EOF
+  chmod +x "$case_dir/bin/node"
+  out=$(install_app 2>&1)
+  if grep -q "Node 24.22.3" <<<"$out"; then
+    return 1
+  fi
+}
+
+t_piped_install_fails() {
+  local out status
+  set +e
+  out=$(bash <"$INSTALLER" 2>&1)
+  status=$?
+  set -e
+  [ "$status" -eq 1 ]
+  grep -q "full checkout" <<<"$out"
 }
 
 t_install_dsh_flag() {
@@ -201,6 +307,13 @@ run_case "uninstall preserves ~/.dsh" t_uninstall_preserves_dsh_home
 run_case "legacy launcher is backed up and replaced" t_legacy_replaced
 run_case "--keep-legacy leaves legacy files alone" t_keep_legacy
 run_case "custom prefix leaves the real menu alone" t_custom_prefix_keeps_legacy
+run_case "legacy icons are backed up and removed" t_legacy_icons_removed
+run_case "XDG_DATA_HOME is honored for the default prefix" t_xdg_data_home
+run_case "prefix with spaces produces a quoted Exec" t_spaced_prefix
+run_case "icon cache is refreshed when available" t_icon_cache_refresh
+run_case "old Node version warns" t_node_old_warns
+run_case "supported Node version does not warn" t_node_ok_no_warning
+run_case "piped install fails with a clear message" t_piped_install_fails
 run_case "--install-dsh runs npm install -g" t_install_dsh_flag
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

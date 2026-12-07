@@ -15,6 +15,14 @@ PID_FILE="$STATE_DIR/web.pid"
 URL_FILE="$STATE_DIR/web.url"
 LOG_FILE="$STATE_DIR/web.log"
 LOCK_FILE="$STATE_DIR/launch.lock"
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)
+LAUNCH_TIMEOUT=${DSH_LAUNCH_TIMEOUT:-120}
+case "$LAUNCH_TIMEOUT" in
+  '' | *[!0-9]*) LAUNCH_TIMEOUT=120 ;;
+esac
+[ "$LAUNCH_TIMEOUT" -ge 1 ] || LAUNCH_TIMEOUT=120
+
+MISSING_DSH="dsh was not found. Install it with: npm install -g @deepseek-ai/dsh (requires Node 24.22.3+ in the 24.x series, or 26.13.1+)."
 
 usage() {
   cat <<'EOF'
@@ -42,8 +50,8 @@ fail() {
   printf 'dsh-launcher: %s\n' "$1" >&2
 }
 
-# Field 22 (starttime) of /proc/PID/stat, used to tell a live process apart
-# from a recycled PID after a crash or reboot.
+# Field 22 (starttime) of /proc/PID/stat. Combined with the boot ID it tells
+# a live process apart from a PID recycled after a crash or reboot.
 process_starttime() {
   local pid=$1 stat rest
   [ -r "/proc/$pid/stat" ] || return 1
@@ -54,50 +62,105 @@ process_starttime() {
   printf '%s\n' "${20:-}"
 }
 
+is_dsh_url() {
+  local url=${1:-}
+  case "$url" in
+    http://127.0.0.1:* | http://localhost:* | 'http://[::1]:'*) ;;
+    *) return 1 ;;
+  esac
+  case "$url" in
+    *\?*token=* | *\&token=*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The ready line is `dsh web: <url>`. Prefer it; fall back to a loopback URL
+# that carries a token, so error output containing unrelated URLs is ignored.
+extract_ready_url() {
+  local line url candidate
+  while IFS= read -r line; do
+    case "$line" in
+      *"dsh web:"*)
+        url=$(printf '%s\n' "$line" | grep -oE 'https?://[^[:space:]]+' | head -n 1 || true)
+        url=$(printf '%s' "$url" | sed 's/[),.]$//')
+        if is_dsh_url "$url"; then
+          printf '%s\n' "$url"
+          return 0
+        fi
+        ;;
+    esac
+  done < <(sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' "$LOG_FILE" 2>/dev/null)
+
+  while IFS= read -r candidate; do
+    if is_dsh_url "$candidate"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' "$LOG_FILE" 2>/dev/null \
+    | grep -oE 'https?://[^[:space:]]+')
+
+  return 1
+}
+
 read_state() {
   STATE_PID=""
   STATE_START=""
+  STATE_BOOT=""
   [ -s "$PID_FILE" ] || return 1
-  read -r STATE_PID STATE_START <"$PID_FILE" || return 1
-  [ -n "$STATE_PID" ] && [ -n "$STATE_START" ]
+  read -r STATE_PID STATE_START STATE_BOOT <"$PID_FILE" || return 1
+  [ -n "$STATE_PID" ] && [ -n "$STATE_START" ] && [ -n "$STATE_BOOT" ]
 }
 
 matches_process() {
-  local pid=$1 expected=$2 actual
+  local pid=$1 expected_start=$2 expected_boot=$3 actual
+  [ "$expected_boot" = "$BOOT_ID" ] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
   actual=$(process_starttime "$pid" 2>/dev/null) || return 1
-  [ "$actual" = "$expected" ]
+  [ "$actual" = "$expected_start" ]
 }
 
 url_alive() {
   local code
   [ -n "${1:-}" ] || return 1
   code=$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$1" 2>/dev/null) || true
-  [ -n "$code" ] && [ "$code" != "000" ]
+  case "$code" in
+    2?? | 3??) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 live_url() {
   local url
   [ -s "$URL_FILE" ] || return 1
   url=$(head -n 1 "$URL_FILE")
+  is_dsh_url "$url" || return 1
   url_alive "$url" || return 1
   printf '%s\n' "$url"
 }
 
+kill_group() {
+  local pid=$1 signal=$2
+  kill "-$signal" -- "-$pid" 2>/dev/null || kill "-$signal" "$pid" 2>/dev/null || true
+}
+
 stop_server() {
-  local pid start i
+  local pid start boot i
   if read_state; then
     pid=$STATE_PID
     start=$STATE_START
-    if matches_process "$pid" "$start"; then
-      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    boot=$STATE_BOOT
+    if matches_process "$pid" "$start" "$boot"; then
+      kill_group "$pid" TERM
       i=0
-      while [ "$i" -lt 20 ] && matches_process "$pid" "$start"; do
+      while [ "$i" -lt 20 ] && matches_process "$pid" "$start" "$boot"; do
         sleep 0.25
         i=$((i + 1))
       done
-      if matches_process "$pid" "$start"; then
-        kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+      if matches_process "$pid" "$start" "$boot"; then
+        kill_group "$pid" KILL
+      else
+        # The leader may be gone while a child keeps the group alive.
+        kill -KILL -- "-$pid" 2>/dev/null || true
       fi
     fi
   fi
@@ -108,10 +171,10 @@ stop_server() {
 status_server() {
   local url
   if url=$(live_url); then
-    if read_state && matches_process "$STATE_PID" "$STATE_START"; then
+    if read_state && matches_process "$STATE_PID" "$STATE_START" "$STATE_BOOT"; then
       printf 'running (pid %s): %s\n' "$STATE_PID" "$url"
     else
-      printf 'running: %s\n' "$url"
+      printf 'running (unmanaged): %s\n' "$url"
     fi
     return 0
   fi
@@ -120,14 +183,18 @@ status_server() {
 }
 
 open_url() {
-  local url=$1
+  local url=$1 rc=0
   if [ -n "${BROWSER:-}" ]; then
-    "$BROWSER" "$url" >/dev/null 2>&1 || true
+    "$BROWSER" "$url" >/dev/null 2>&1 || rc=1
   elif command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "$url" >/dev/null 2>&1 || true
+    xdg-open "$url" >/dev/null 2>&1 || rc=1
   else
-    printf 'Open this URL in your browser:\n  %s\n' "$url"
+    rc=1
   fi
+  if [ "$rc" -ne 0 ]; then
+    printf 'Could not open a browser. Open this URL:\n  %s\n' "$url" >&2
+  fi
+  return 0
 }
 
 resolve_dsh() {
@@ -160,7 +227,7 @@ resolve_dsh() {
 }
 
 start_server() {
-  local pid start url i
+  local pid start url i iterations
   mkdir -p "$STATE_DIR" || {
     fail "Cannot create state directory: $STATE_DIR"
     return 1
@@ -171,31 +238,41 @@ start_server() {
     fail "Cannot open lock file: $LOCK_FILE"
     return 1
   }
-  flock 9
+  if ! flock 9; then
+    fail "Could not acquire the launch lock: $LOCK_FILE"
+    return 1
+  fi
 
   if url=$(live_url); then
     open_url "$url"
     return 0
   fi
 
+  if ! resolve_dsh; then
+    fail "$MISSING_DSH"
+    return 1
+  fi
+
   umask 077
+  if [ -f "$LOG_FILE" ]; then
+    mv -f "$LOG_FILE" "$LOG_FILE.1" 2>/dev/null || true
+  fi
   : >"$LOG_FILE"
   chmod 600 "$LOG_FILE" 2>/dev/null || true
 
   setsid "$DSH_BIN" web --no-open >>"$LOG_FILE" 2>&1 </dev/null 9>&- &
   pid=$!
   start=$(process_starttime "$pid" 2>/dev/null || true)
-  printf '%s %s\n' "$pid" "${start:-0}" >"$PID_FILE"
+  printf '%s %s %s\n' "$pid" "${start:-0}" "$BOOT_ID" >"$PID_FILE"
   chmod 600 "$PID_FILE" 2>/dev/null || true
 
   url=""
+  iterations=$((LAUNCH_TIMEOUT * 2))
   i=0
-  while [ "$i" -lt 240 ]; do
+  while [ "$i" -lt "$iterations" ]; do
     if [ -s "$LOG_FILE" ]; then
-      url=$(sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' "$LOG_FILE" 2>/dev/null \
-        | grep -oE 'https?://[^[:space:]]+' \
-        | head -n 1 || true)
-      if [ -n "$url" ] && url_alive "$url"; then
+      url=$(extract_ready_url || true)
+      if [ -n "$url" ] && kill -0 "$pid" 2>/dev/null && url_alive "$url"; then
         printf '%s\n' "$url" >"$URL_FILE"
         chmod 600 "$URL_FILE" 2>/dev/null || true
         open_url "$url"
@@ -209,6 +286,17 @@ start_server() {
     i=$((i + 1))
   done
 
+  if matches_process "$pid" "${start:-0}" "$BOOT_ID"; then
+    kill_group "$pid" TERM
+    i=0
+    while [ "$i" -lt 8 ] && matches_process "$pid" "${start:-0}" "$BOOT_ID"; do
+      sleep 0.25
+      i=$((i + 1))
+    done
+    if matches_process "$pid" "${start:-0}" "$BOOT_ID"; then
+      kill_group "$pid" KILL
+    fi
+  fi
   rm -f "$PID_FILE" "$URL_FILE"
   fail "Failed to start. See $LOG_FILE"
   return 1
@@ -230,7 +318,7 @@ main() {
       ;;
     --foreground)
       if ! resolve_dsh; then
-        fail "dsh was not found. Install it with: npm install -g @deepseek-ai/dsh"
+        fail "$MISSING_DSH"
         exit 1
       fi
       exec "$DSH_BIN" web --no-open
@@ -242,11 +330,6 @@ main() {
       exit 2
       ;;
   esac
-
-  if ! resolve_dsh; then
-    fail "dsh was not found. Install it with: npm install -g @deepseek-ai/dsh"
-    exit 1
-  fi
 
   start_server
 }
