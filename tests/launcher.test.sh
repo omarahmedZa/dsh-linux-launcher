@@ -83,7 +83,7 @@ t_status_stopped() {
 t_missing_dsh() {
   local out status
   set +e
-  out=$(PATH=/usr/bin:/bin HOME="$HOME" NVM_DIR="$HOME/.nvm" "$LAUNCHER" 2>&1)
+  out=$(PATH=/usr/bin:/bin "$LAUNCHER" 2>&1)
   status=$?
   set -e
   [ "$status" -eq 1 ]
@@ -128,11 +128,11 @@ t_parallel_launch() {
 }
 
 t_dead_url_not_reused() {
-  local pid starttime i
+  local pid
   "$LAUNCHER" >/dev/null
-  read -r pid starttime <"$XDG_STATE_HOME/dsh/web.pid"
+  read -r pid _ <"$XDG_STATE_HOME/dsh/web.pid"
   kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
   done

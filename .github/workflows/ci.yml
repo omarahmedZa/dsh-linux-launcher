@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck desktop-file-utils
+
+      - name: Syntax check
+        run: bash -n bin/dsh-launcher install.sh tests/*.sh
+
+      - name: Shellcheck
+        run: shellcheck bin/dsh-launcher install.sh tests/*.sh
+
+      - name: Desktop entry and icons
+        run: bash tests/desktop.test.sh
+
+      - name: Launcher tests
+        run: bash tests/launcher.test.sh
+
+      - name: Installer tests
+        run: bash tests/install.test.sh
