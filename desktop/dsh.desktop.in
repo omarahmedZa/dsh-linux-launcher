@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=@VERSION@
+Name=DSH
+GenericName=AI Agent Harness
+Comment=Unofficial Linux launcher for DeepSeek Harness
+Exec=@EXEC@
+Icon=@ICON@
+Terminal=false
+Categories=Development;
+Keywords=deepseek;harness;dsh;ai;agent;assistant;coding;
+StartupNotify=false
+Actions=Stop;
+
+[Desktop Action Stop]
+Name=Stop DSH
+Exec=@EXEC@ --stop
