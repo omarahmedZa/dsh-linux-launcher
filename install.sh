@@ -19,6 +19,8 @@ PREFIX="${HOME}/.local"
 DO_UNINSTALL=0
 INSTALL_DSH=0
 KEEP_LEGACY=0
+DEPS_MODE=""
+ASSUME_YES=0
 
 usage() {
   cat <<'EOF'
@@ -30,6 +32,9 @@ Options:
   --prefix DIR    Install under DIR (default: ~/.local)
   --install-dsh   Run `npm install -g @deepseek-ai/dsh` after installing
   --keep-legacy   Keep the old deepseek-harness launcher, entry, and icons
+  --deps MODE     Install missing requirements: user, system, or none
+  --no-deps       Alias for --deps=none
+  --yes, -y       Run sudo apt-get without asking (sudo may still prompt)
   --uninstall     Remove files installed by this script
   --help, -h      Show this help and exit
 EOF
@@ -62,6 +67,26 @@ while [ $# -gt 0 ]; do
       KEEP_LEGACY=1
       shift
       ;;
+    --deps)
+      [ $# -ge 2 ] || {
+        usage >&2
+        exit 2
+      }
+      DEPS_MODE=$2
+      shift 2
+      ;;
+    --deps=*)
+      DEPS_MODE=${1#--deps=}
+      shift
+      ;;
+    --no-deps)
+      DEPS_MODE=none
+      shift
+      ;;
+    --yes | -y)
+      ASSUME_YES=1
+      shift
+      ;;
     --uninstall)
       DO_UNINSTALL=1
       shift
@@ -91,6 +116,15 @@ esac
 
 PREFIX=${PREFIX%/}
 [ -n "$PREFIX" ] || die "Invalid prefix: /"
+
+case "$DEPS_MODE" in
+  "" | user | system | none) ;;
+  *)
+    printf 'install.sh: invalid --deps mode: %s (expected user, system, or none)\n' "$DEPS_MODE" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
 
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 case "$data_home" in
@@ -144,16 +178,95 @@ version_ge() {
   [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$2" ]
 }
 
-node_version_supported() {
-  local raw version major
-  raw=$(node --version 2>/dev/null) || return 1
-  version=${raw#v}
+version_supported() {
+  local version=${1#v} major
   major=${version%%.*}
   case "$major" in
     24) version_ge "$version" "24.22.3" ;;
     26 | 27 | 28 | 29 | 30) version_ge "$version" "26.13.1" ;;
     *) return 1 ;;
   esac
+}
+
+node_bin_supported() {
+  local bin=$1 raw
+  [ -x "$bin" ] || return 1
+  raw=$("$bin" --version 2>/dev/null) || return 1
+  version_supported "$raw"
+}
+
+node_supported_any() {
+  local candidate nvm_dir="${NVM_DIR:-$HOME/.nvm}"
+  if command -v node >/dev/null 2>&1 && node_bin_supported "$(command -v node)"; then
+    return 0
+  fi
+  if [ -x /usr/local/bin/node ] && node_bin_supported /usr/local/bin/node; then
+    return 0
+  fi
+  for candidate in "$nvm_dir"/versions/node/*/bin/node; do
+    [ -x "$candidate" ] || continue
+    node_bin_supported "$candidate" && return 0
+  done
+  return 1
+}
+
+dsh_available() {
+  local candidate nvm_dir="${NVM_DIR:-$HOME/.nvm}"
+  if command -v dsh >/dev/null 2>&1; then
+    return 0
+  fi
+  for candidate in "$nvm_dir"/versions/node/*/bin/dsh /usr/local/bin/dsh; do
+    [ -x "$candidate" ] && return 0
+  done
+  return 1
+}
+
+compute_missing() {
+  MISSING=()
+  command -v curl >/dev/null 2>&1 || MISSING+=("curl")
+  if ! command -v flock >/dev/null 2>&1 || ! command -v setsid >/dev/null 2>&1; then
+    MISSING+=("util-linux")
+  fi
+  command -v xdg-open >/dev/null 2>&1 || MISSING+=("xdg-utils")
+  command -v notify-send >/dev/null 2>&1 || MISSING+=("notify-send")
+  command -v git >/dev/null 2>&1 || MISSING+=("git")
+  command -v xz >/dev/null 2>&1 || MISSING+=("xz")
+  node_supported_any || MISSING+=("Node 24.22.3+")
+  dsh_available || MISSING+=("dsh")
+}
+
+select_deps_mode() {
+  [ -z "$DEPS_MODE" ] || return 0
+  compute_missing
+  if [ ${#MISSING[@]} -eq 0 ]; then
+    DEPS_MODE=none
+    return 0
+  fi
+
+  local list answer
+  list=$(printf '%s, ' "${MISSING[@]}")
+  list=${list%, }
+
+  if [ -t 0 ] && [ -t 1 ]; then
+    printf 'Missing requirements: %s\n' "$list"
+    printf '  1) User-local (recommended): Node via nvm, dsh via npm\n'
+    printf '  2) System-wide: Node in /usr/local, dsh via sudo\n'
+    printf '  3) Skip dependency installation\n'
+    printf 'Choice [1]: '
+    read -r answer || answer=1
+    case "${answer:-1}" in
+      1) DEPS_MODE=user ;;
+      2) DEPS_MODE=system ;;
+      3) DEPS_MODE=none ;;
+      *)
+        warn "Unrecognized choice; using user-local mode."
+        DEPS_MODE=user
+        ;;
+    esac
+  else
+    DEPS_MODE=user
+    printf 'Missing requirements: %s; using user-local mode (pass --deps=system for system-wide).\n' "$list"
+  fi
 }
 
 quote_exec() {
@@ -221,12 +334,14 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   exit 0
 fi
 
+select_deps_mode
+
 install_files
 remove_legacy
 refresh_caches
 
 if command -v node >/dev/null 2>&1; then
-  if ! node_version_supported; then
+  if ! node_bin_supported "$(command -v node)"; then
     warn "Node $(node --version 2>/dev/null) does not satisfy DSH's requirement."
     warn "Install Node 24.22.3+ in the 24.x series, or 26.13.1+."
   fi

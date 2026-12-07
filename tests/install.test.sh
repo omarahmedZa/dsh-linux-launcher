@@ -48,7 +48,7 @@ share_dir() {
 }
 
 install_app() {
-  bash "$INSTALLER" --prefix "$PREFIX" "$@"
+  bash "$INSTALLER" --prefix "$PREFIX" --no-deps "$@"
 }
 
 assert_files() {
@@ -284,6 +284,50 @@ t_piped_install_fails() {
   grep -q "full checkout" <<<"$out"
 }
 
+t_no_deps_skips_network() {
+  local marker="$case_dir/network-called"
+  for cmd in git curl; do
+    cat >"$case_dir/bin/$cmd" <<EOF
+#!/usr/bin/env bash
+touch "$marker"
+EOF
+    chmod +x "$case_dir/bin/$cmd"
+  done
+  bash "$INSTALLER" --prefix "$PREFIX" --deps=none >/dev/null 2>&1
+  [ ! -e "$marker" ]
+  [ -x "$PREFIX/bin/dsh-launcher" ]
+}
+
+t_invalid_deps_mode() {
+  local status
+  set +e
+  bash "$INSTALLER" --prefix "$PREFIX" --deps=bogus >/dev/null 2>&1
+  status=$?
+  set -e
+  [ "$status" -eq 2 ]
+}
+
+t_noninteractive_defaults_user() {
+  local out nvm_bin="$HOME/.nvm/versions/node/v26.13.1/bin"
+  mkdir -p "$nvm_bin"
+  cat >"$nvm_bin/node" <<'EOF'
+#!/usr/bin/env bash
+echo v26.13.1
+EOF
+  cat >"$nvm_bin/npm" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  cat >"$nvm_bin/dsh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$nvm_bin"/*
+  out=$(bash "$INSTALLER" --prefix "$PREFIX" 2>&1)
+  grep -q "using user-local mode" <<<"$out"
+  [ -x "$PREFIX/bin/dsh-launcher" ]
+}
+
 t_install_dsh_flag() {
   cat >"$case_dir/bin/npm" <<'EOF'
 #!/usr/bin/env bash
@@ -314,6 +358,9 @@ run_case "icon cache is refreshed when available" t_icon_cache_refresh
 run_case "old Node version warns" t_node_old_warns
 run_case "supported Node version does not warn" t_node_ok_no_warning
 run_case "piped install fails with a clear message" t_piped_install_fails
+run_case "--deps=none makes no network calls" t_no_deps_skips_network
+run_case "invalid --deps mode exits 2" t_invalid_deps_mode
+run_case "non-interactive run defaults to user mode" t_noninteractive_defaults_user
 run_case "--install-dsh runs npm install -g" t_install_dsh_flag
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
