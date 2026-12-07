@@ -21,6 +21,12 @@ INSTALL_DSH=0
 KEEP_LEGACY=0
 DEPS_MODE=""
 ASSUME_YES=0
+NPM_BIN=""
+NODE_JUST_INSTALLED=0
+NODE_VERSION="26.13.1"
+DSH_NODE_BASE="${DSH_NODE_BASE:-/usr/local}"
+NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+export NVM_DIR
 
 usage() {
   cat <<'EOF'
@@ -269,6 +275,176 @@ select_deps_mode() {
   fi
 }
 
+find_supported_nvm_node() {
+  local candidate best=""
+  for candidate in "$NVM_DIR"/versions/node/*/bin/node; do
+    [ -x "$candidate" ] || continue
+    node_bin_supported "$candidate" || continue
+    if [ -z "$best" ] ||
+      [ "$(printf '%s\n%s\n' "$best" "$candidate" | sort -V | tail -n 1)" = "$candidate" ]; then
+      best=$candidate
+    fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s\n' "$best"
+}
+
+install_nvm_if_needed() {
+  [ -s "$NVM_DIR/nvm.sh" ] && return 0
+  if ! command -v git >/dev/null 2>&1; then
+    warn "git is required to install nvm."
+    return 1
+  fi
+  printf 'Installing nvm into %s...\n' "$NVM_DIR"
+  mkdir -p "$NVM_DIR"
+  git clone --depth 1 https://github.com/nvm-sh/nvm.git "$NVM_DIR" >/dev/null 2>&1
+}
+
+bootstrap_user_node() {
+  local node_bin nvm_node
+  if command -v node >/dev/null 2>&1 &&
+    node_bin_supported "$(command -v node)" &&
+    command -v npm >/dev/null 2>&1; then
+    NPM_BIN=$(command -v npm)
+    return 0
+  fi
+
+  nvm_node=$(find_supported_nvm_node || true)
+  if [ -z "$nvm_node" ]; then
+    install_nvm_if_needed || die "Could not install nvm."
+    # shellcheck source=/dev/null
+    . "$NVM_DIR/nvm.sh" || die "Could not load nvm from $NVM_DIR/nvm.sh"
+    printf 'Installing Node 26.13.1 with nvm...\n'
+    nvm install 26.13.1 || die "nvm install 26.13.1 failed."
+    NODE_JUST_INSTALLED=1
+    nvm_node=$(find_supported_nvm_node || true)
+    [ -n "$nvm_node" ] || die "nvm finished but no supported Node was found."
+  fi
+
+  node_bin=$(dirname "$nvm_node")
+  export PATH="$node_bin:$PATH"
+  NPM_BIN="$node_bin/npm"
+  [ -x "$NPM_BIN" ] || die "npm was not found next to $nvm_node."
+}
+
+install_dsh() {
+  [ -n "$NPM_BIN" ] || NPM_BIN=$(command -v npm 2>/dev/null || true)
+  [ -n "$NPM_BIN" ] || die "npm was not found. Install Node.js first."
+  if [ "$DEPS_MODE" = system ]; then
+    sudo "$NPM_BIN" install -g @deepseek-ai/dsh || die "npm install failed."
+  else
+    "$NPM_BIN" install -g @deepseek-ai/dsh || die "npm install failed."
+  fi
+}
+
+maybe_install_dsh() {
+  if [ "$INSTALL_DSH" -eq 1 ] ||
+    [ "$NODE_JUST_INSTALLED" -eq 1 ] ||
+    ! dsh_available; then
+    install_dsh
+  fi
+}
+
+install_system_packages() {
+  local -a packages=()
+  local -a cmd=()
+  local answer
+
+  command -v curl >/dev/null 2>&1 || packages+=("curl")
+  if ! command -v flock >/dev/null 2>&1 || ! command -v setsid >/dev/null 2>&1; then
+    packages+=("util-linux")
+  fi
+  command -v xdg-open >/dev/null 2>&1 || packages+=("xdg-utils")
+  command -v notify-send >/dev/null 2>&1 || packages+=("libnotify-bin")
+  command -v git >/dev/null 2>&1 || packages+=("git")
+  command -v xz >/dev/null 2>&1 || packages+=("xz-utils")
+
+  [ ${#packages[@]} -gt 0 ] || return 0
+  if ! command -v apt-get >/dev/null 2>&1; then
+    warn "Install these packages with your package manager: ${packages[*]}"
+    return 0
+  fi
+  if ! command -v sudo >/dev/null 2>&1; then
+    warn "sudo was not found. Install these packages as an administrator: ${packages[*]}"
+    return 0
+  fi
+
+  cmd=(sudo apt-get install -y "${packages[@]}")
+  if [ "$ASSUME_YES" -eq 1 ]; then
+    printf 'Installing system packages: %s\n' "${packages[*]}"
+    "${cmd[@]}" || warn "System package installation failed."
+  elif [ -t 0 ] && [ -t 1 ]; then
+    printf 'Install missing system packages (%s)? [y/N] ' "${packages[*]}"
+    read -r answer || answer=""
+    case "$answer" in
+      y | Y | yes | YES)
+        "${cmd[@]}" || warn "System package installation failed."
+        ;;
+      *)
+        printf 'Skipped. Run: %s\n' "${cmd[*]}"
+        ;;
+    esac
+  else
+    printf 'Missing system packages: %s\n' "${packages[*]}"
+    printf 'Run: %s\n' "${cmd[*]}"
+  fi
+}
+
+node_tarball_arch() {
+  case "$(uname -m)" in
+    x86_64 | amd64) printf 'x64\n' ;;
+    aarch64 | arm64) printf 'arm64\n' ;;
+    armv7l) printf 'armv7l\n' ;;
+    ppc64le) printf 'ppc64le\n' ;;
+    s390x) printf 's390x\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+bootstrap_system_node() {
+  local arch url tmp dest bin
+  local base="$DSH_NODE_BASE"
+  if [ -x "$base/bin/node" ] && node_bin_supported "$base/bin/node"; then
+    NPM_BIN="$base/bin/npm"
+    export PATH="$base/bin:$PATH"
+    return 0
+  fi
+
+  arch=$(node_tarball_arch) || die "Unsupported architecture: $(uname -m)"
+  url="https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$arch.tar.xz"
+  tmp=$(mktemp -d)
+
+  printf 'Installing Node %s into %s...\n' "$NODE_VERSION" "$base"
+  if ! curl -fsSL "$url" -o "$tmp/node.tar.xz"; then
+    rm -rf "$tmp"
+    die "Could not download $url"
+  fi
+  if ! sudo mkdir -p "$base/lib/nodejs" "$base/bin"; then
+    rm -rf "$tmp"
+    die "Could not create $base/lib/nodejs"
+  fi
+  if ! sudo tar -xJf "$tmp/node.tar.xz" -C "$base/lib/nodejs"; then
+    rm -rf "$tmp"
+    die "Could not extract Node."
+  fi
+
+  dest="$base/lib/nodejs/node-v$NODE_VERSION-linux-$arch"
+  for bin in node npm npx corepack; do
+    if [ -e "$dest/bin/$bin" ]; then
+      sudo ln -sfn "$dest/bin/$bin" "$base/bin/$bin" || {
+        rm -rf "$tmp"
+        die "Could not link $bin into $base/bin"
+      }
+    fi
+  done
+  rm -rf "$tmp"
+
+  node_bin_supported "$base/bin/node" || die "The installed Node could not be verified."
+  NODE_JUST_INSTALLED=1
+  NPM_BIN="$base/bin/npm"
+  export PATH="$base/bin:$PATH"
+}
+
 quote_exec() {
   # shellcheck disable=SC2016 # the backtick is a literal sed expression
   printf '%s' "$1" | sed \
@@ -336,6 +512,16 @@ fi
 
 select_deps_mode
 
+if [ "$DEPS_MODE" = user ]; then
+  install_system_packages
+  bootstrap_user_node
+  maybe_install_dsh
+elif [ "$DEPS_MODE" = system ]; then
+  install_system_packages
+  bootstrap_system_node
+  maybe_install_dsh
+fi
+
 install_files
 remove_legacy
 refresh_caches
@@ -349,7 +535,7 @@ else
   warn "Node.js was not found. DSH requires Node 24.22.3+ in the 24.x series, or 26.13.1+."
 fi
 
-if [ "$INSTALL_DSH" -eq 1 ]; then
+if [ "$INSTALL_DSH" -eq 1 ] && [ "$DEPS_MODE" = none ]; then
   if ! command -v npm >/dev/null 2>&1; then
     die "npm was not found. Install Node.js first."
   fi
