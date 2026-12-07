@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# DSH — Linux launcher for the DeepSeek Harness web UI.
+#
+# Starts `dsh web --no-open` when needed, waits for the tokenized localhost
+# URL, verifies it, and opens it in the default browser. Reuses a running
+# instance instead of starting a second server.
+#
+# Exit codes: 0 success, 1 unavailable/failed to start, 2 usage error.
+
+set -u
+
+APP_NAME="DSH"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dsh"
+PID_FILE="$STATE_DIR/web.pid"
+URL_FILE="$STATE_DIR/web.url"
+LOG_FILE="$STATE_DIR/web.log"
+LOCK_FILE="$STATE_DIR/launch.lock"
+
+usage() {
+  cat <<'EOF'
+Usage: dsh-launcher [options]
+
+Start the local DeepSeek Harness web UI and open it in your browser.
+Reuses a running instance when one is already serving.
+
+Options:
+  --help, -h    Show this help and exit
+  --status      Report whether the server is running
+  --stop        Stop the running server and clear its state
+  --foreground  Run `dsh web --no-open` in this terminal
+EOF
+}
+
+notify() {
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send "$APP_NAME" "$1" >/dev/null 2>&1 || true
+  fi
+}
+
+fail() {
+  notify "$1"
+  printf 'dsh-launcher: %s\n' "$1" >&2
+}
+
+# Field 22 (starttime) of /proc/PID/stat, used to tell a live process apart
+# from a recycled PID after a crash or reboot.
+process_starttime() {
+  local pid=$1 stat rest
+  [ -r "/proc/$pid/stat" ] || return 1
+  stat=$(<"/proc/$pid/stat") || return 1
+  rest=${stat##*) }
+  # shellcheck disable=SC2086
+  set -- $rest
+  printf '%s\n' "${20:-}"
+}
+
+read_state() {
+  STATE_PID=""
+  STATE_START=""
+  [ -s "$PID_FILE" ] || return 1
+  read -r STATE_PID STATE_START <"$PID_FILE" || return 1
+  [ -n "$STATE_PID" ] && [ -n "$STATE_START" ]
+}
+
+matches_process() {
+  local pid=$1 expected=$2 actual
+  kill -0 "$pid" 2>/dev/null || return 1
+  actual=$(process_starttime "$pid" 2>/dev/null) || return 1
+  [ "$actual" = "$expected" ]
+}
+
+url_alive() {
+  local code
+  [ -n "${1:-}" ] || return 1
+  code=$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$1" 2>/dev/null) || true
+  [ -n "$code" ] && [ "$code" != "000" ]
+}
+
+live_url() {
+  local url
+  [ -s "$URL_FILE" ] || return 1
+  url=$(head -n 1 "$URL_FILE")
+  url_alive "$url" || return 1
+  printf '%s\n' "$url"
+}
+
+stop_server() {
+  local pid start i
+  if read_state; then
+    pid=$STATE_PID
+    start=$STATE_START
+    if matches_process "$pid" "$start"; then
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+      i=0
+      while [ "$i" -lt 20 ] && matches_process "$pid" "$start"; do
+        sleep 0.25
+        i=$((i + 1))
+      done
+      if matches_process "$pid" "$start"; then
+        kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+      fi
+    fi
+  fi
+  rm -f "$PID_FILE" "$URL_FILE"
+  return 0
+}
+
+status_server() {
+  local url
+  if url=$(live_url); then
+    if read_state && matches_process "$STATE_PID" "$STATE_START"; then
+      printf 'running (pid %s): %s\n' "$STATE_PID" "$url"
+    else
+      printf 'running: %s\n' "$url"
+    fi
+    return 0
+  fi
+  printf 'not running\n'
+  return 1
+}
+
+open_url() {
+  local url=$1
+  if [ -n "${BROWSER:-}" ]; then
+    "$BROWSER" "$url" >/dev/null 2>&1 || true
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$url" >/dev/null 2>&1 || true
+  else
+    printf 'Open this URL in your browser:\n  %s\n' "$url"
+  fi
+}
+
+resolve_dsh() {
+  local candidate
+  DSH_BIN=$(command -v dsh 2>/dev/null || true)
+  if [ -n "$DSH_BIN" ]; then
+    return 0
+  fi
+
+  NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+  export NVM_DIR
+  if [ -s "$NVM_DIR/nvm.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 || true
+    DSH_BIN=$(command -v dsh 2>/dev/null || true)
+    if [ -n "$DSH_BIN" ]; then
+      return 0
+    fi
+  fi
+
+  for candidate in "$NVM_DIR"/versions/node/*/bin/dsh; do
+    [ -x "$candidate" ] || continue
+    DSH_BIN=$candidate
+    PATH="$(dirname "$candidate"):$PATH"
+    export PATH
+    return 0
+  done
+
+  return 1
+}
+
+start_server() {
+  local pid start url i
+  mkdir -p "$STATE_DIR" || {
+    fail "Cannot create state directory: $STATE_DIR"
+    return 1
+  }
+  chmod 700 "$STATE_DIR" 2>/dev/null || true
+
+  exec 9>"$LOCK_FILE" || {
+    fail "Cannot open lock file: $LOCK_FILE"
+    return 1
+  }
+  flock 9
+
+  if url=$(live_url); then
+    open_url "$url"
+    return 0
+  fi
+
+  umask 077
+  : >"$LOG_FILE"
+  chmod 600 "$LOG_FILE" 2>/dev/null || true
+
+  setsid "$DSH_BIN" web --no-open >>"$LOG_FILE" 2>&1 </dev/null 9>&- &
+  pid=$!
+  start=$(process_starttime "$pid" 2>/dev/null || true)
+  printf '%s %s\n' "$pid" "${start:-0}" >"$PID_FILE"
+  chmod 600 "$PID_FILE" 2>/dev/null || true
+
+  url=""
+  i=0
+  while [ "$i" -lt 240 ]; do
+    if [ -s "$LOG_FILE" ]; then
+      url=$(sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' "$LOG_FILE" 2>/dev/null \
+        | grep -oE 'https?://[^[:space:]]+' \
+        | head -n 1 || true)
+      if [ -n "$url" ] && url_alive "$url"; then
+        printf '%s\n' "$url" >"$URL_FILE"
+        chmod 600 "$URL_FILE" 2>/dev/null || true
+        open_url "$url"
+        return 0
+      fi
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.5
+    i=$((i + 1))
+  done
+
+  rm -f "$PID_FILE" "$URL_FILE"
+  fail "Failed to start. See $LOG_FILE"
+  return 1
+}
+
+main() {
+  case "${1:-}" in
+    --help | -h)
+      usage
+      exit 0
+      ;;
+    --status)
+      status_server
+      exit $?
+      ;;
+    --stop)
+      stop_server
+      exit 0
+      ;;
+    --foreground)
+      if ! resolve_dsh; then
+        fail "dsh was not found. Install it with: npm install -g @deepseek-ai/dsh"
+        exit 1
+      fi
+      exec "$DSH_BIN" web --no-open
+      ;;
+    "")
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+
+  if ! resolve_dsh; then
+    fail "dsh was not found. Install it with: npm install -g @deepseek-ai/dsh"
+    exit 1
+  fi
+
+  start_server
+}
+
+main "$@"

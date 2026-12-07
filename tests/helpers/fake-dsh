@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Stand-in for `dsh web --no-open`: records the call, prints a tokenized
+# localhost URL, then serves it until the launcher stops the process group.
+
+set -euo pipefail
+
+if [ "${1:-}" = "web" ]; then
+  : "${FAKE_DSH_COUNT:?FAKE_DSH_COUNT is not set}"
+  : "${FAKE_PORT:?FAKE_PORT is not set}"
+  printf 'x\n' >>"$FAKE_DSH_COUNT"
+  printf 'http://127.0.0.1:%s/?token=test\n' "$FAKE_PORT"
+  if command -v python3 >/dev/null 2>&1; then
+    exec python3 -m http.server "$FAKE_PORT" --bind 127.0.0.1
+  fi
+  exec sleep 3600
+fi
+
+exit 0

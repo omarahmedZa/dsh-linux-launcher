@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Records the URL the launcher hands to the browser.
+
+printf '%s\n' "${1:-}" >>"${BROWSER_LOG:?BROWSER_LOG is not set}"
