@@ -51,14 +51,20 @@ cleanup_case() {
   if [ -s "$FAKE_DSH_PIDFILE" ]; then
     kill "$(cat "$FAKE_DSH_PIDFILE")" 2>/dev/null || true
   fi
+  if [ -n "${FAKE_DSH_DETACHED_PID:-}" ] && [ -s "$FAKE_DSH_DETACHED_PID" ]; then
+    kill "$(cat "$FAKE_DSH_DETACHED_PID")" 2>/dev/null || true
+  fi
   rm -rf "$case_dir"
 }
 
 run_case() {
   local name=$1
   shift
+  local status
   AUTH_PID=""
-  if (set -Eeuo pipefail; new_env; trap cleanup_case EXIT; "$@"); then
+  (set -Eeuo pipefail; new_env; trap cleanup_case EXIT; "$@")
+  status=$?
+  if [ "$status" -eq 0 ]; then
     printf 'PASS %s\n' "$name"
     pass=$((pass + 1))
   else
@@ -245,6 +251,21 @@ t_nvm_prefers_newest() {
   grep -q "v26.13.1/bin/dsh" "$FAKE_DSH_PATH_LOG"
 }
 
+t_nvm_default_does_not_win() {
+  local root="$HOME/.nvm"
+  local v20="$root/versions/node/v20.0.0/bin"
+  local v26="$root/versions/node/v26.13.1/bin"
+  mkdir -p "$v20" "$v26"
+  ln -s "$HELPERS/fake-dsh" "$v20/dsh"
+  ln -s "$HELPERS/fake-dsh" "$v26/dsh"
+  cat >"$root/nvm.sh" <<EOF
+PATH="$v20:\$PATH"
+EOF
+  export PATH="/usr/bin:/bin"
+  "$LAUNCHER" >/dev/null
+  grep -q "v26.13.1/bin/dsh" "$FAKE_DSH_PATH_LOG"
+}
+
 t_dsh_dies_before_url() {
   local out status
   export FAKE_DSH_MODE=fail
@@ -378,6 +399,7 @@ run_case "boot-id mismatch is not killed" t_boot_mismatch_not_killed
 run_case "legacy pid file without boot id is not killed" t_legacy_pid_file_not_killed
 run_case "nvm-only PATH resolves dsh" t_nvm_only_path
 run_case "nvm prefers the newest Node" t_nvm_prefers_newest
+run_case "nvm.sh default does not override the newest Node" t_nvm_default_does_not_win
 run_case "dsh dying before a URL fails fast" t_dsh_dies_before_url
 run_case "a non-DSH URL in the log is not poisoned" t_error_url_not_poisoned
 run_case "timeout stops the orphan process" t_timeout_kills_orphan

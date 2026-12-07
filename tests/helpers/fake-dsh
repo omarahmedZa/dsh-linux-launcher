@@ -41,7 +41,8 @@ case "${FAKE_DSH_MODE:-ok}" in
     exec sleep 3600
     ;;
   detach)
-    setsid sleep 3600 &
+    # Model dsh scrubbing its reserved DSH_* namespace from child environments.
+    env -u DSH_LAUNCH_ID setsid sleep 3600 &
     printf '%s\n' "$!" >"${FAKE_DSH_DETACHED_PID:-/dev/null}"
     announce
     serve

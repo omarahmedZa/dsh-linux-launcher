@@ -44,12 +44,21 @@ Missing requirements: Node 24.22.3+, dsh, notify-send
 Choice [1]:
 ```
 
-- **1 — User-local:** installs nvm into `~/.nvm` if needed, Node 26.13.1 under
-  nvm, and `dsh` with that Node. `apt-get` is used only for missing system
-  commands, after confirmation.
+- **1 — User-local:** reuses a supported nvm Node, or installs nvm into
+  `~/.nvm` and Node 26.13.1 with it, then installs `dsh` with that npm. If the
+  only supported Node is a system Node with an unwritable global npm prefix, it
+  installs nvm instead of falling back to `sudo`. `apt-get` is used only for
+  missing system commands, after confirmation.
 - **2 — System-wide:** installs the official Node 26.13.1 tarball under
-  `/usr/local`, symlinks `node`/`npm` there, and installs `dsh` with `sudo npm`.
+  `/usr/local`, verifies its checksum, symlinks `node`/`npm` there, and installs
+  `dsh` with `sudo npm`.
 - **3 — Skip:** installs only the launcher and prints what is missing.
+
+| Mode | Node | dsh | System tools | sudo |
+| --- | --- | --- | --- | --- |
+| `user` | nvm under `~/.nvm` | npm as your user | apt-get after confirmation | Only for apt |
+| `system` | `/usr/local` tarball | sudo npm | apt-get after confirmation | Yes |
+| `none` | untouched | untouched | untouched | No |
 
 Non-interactive runs default to user-local mode. Use `--deps=system` or
 `--deps=none` to choose explicitly, and `--yes` to authorize `sudo apt-get`
@@ -90,6 +99,10 @@ them up as `*.bak-<timestamp>`) so search shows a single entry, and honors
 A custom `--prefix` leaves the real menu untouched and installs entirely under
 `$PREFIX/share`. To make a custom prefix visible in the menu, add
 `$PREFIX/share` to `XDG_DATA_DIRS` and refresh your menu.
+
+System-wide mode installs Node under `/usr/local` by default. Advanced users can
+set `DSH_NODE_BASE` to another absolute prefix; that prefix's `bin` directory
+must then be on `PATH` for the menu launcher to find `dsh`.
 
 ## Launcher options
 

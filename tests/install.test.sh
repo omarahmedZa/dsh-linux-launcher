@@ -19,6 +19,7 @@ new_env() {
   export PREFIX
   export NPM_LOG="$case_dir/npm.log"
   export NVM_DIR="$HOME/.nvm"
+  unset BROWSER
   : >"$NPM_LOG"
   mkdir -p "$HOME" "$case_dir/bin" "$PREFIX"
   export PATH="$case_dir/bin:/usr/bin:/bin"
@@ -31,7 +32,10 @@ cleanup_case() {
 run_case() {
   local name=$1
   shift
-  if (set -Eeuo pipefail; new_env; trap cleanup_case EXIT; "$@"); then
+  local status
+  (set -Eeuo pipefail; new_env; trap cleanup_case EXIT; "$@")
+  status=$?
+  if [ "$status" -eq 0 ]; then
     printf 'PASS %s\n' "$name"
     pass=$((pass + 1))
   else
@@ -52,7 +56,7 @@ share_dir() {
 make_minbin() {
   local minbin="$case_dir/minbin" cmd path
   mkdir -p "$minbin"
-  for cmd in bash id sed install date mv rm chmod mkdir dirname sort head tail mktemp cat ln touch env; do
+  for cmd in bash id sed install date mv rm chmod mkdir dirname sort head tail mktemp cat ln touch env sha256sum grep awk tr; do
     path=$(command -v "$cmd" 2>/dev/null) || continue
     ln -s "$path" "$minbin/$cmd"
   done
@@ -66,9 +70,9 @@ make_minbin() {
   : >"$CURL_LOG"
   : >"$TAR_LOG"
 
-  cat >"$minbin/uname" <<'EOF'
+  cat >"$minbin/uname" <<EOF
 #!/usr/bin/env bash
-echo x86_64
+echo ${MOCK_UNAME:-x86_64}
 EOF
   cat >"$minbin/sudo" <<'EOF'
 #!/usr/bin/env bash
@@ -92,7 +96,17 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-[ -z "$out" ] || : >"$out"
+[ -n "$out" ] || exit 0
+case "$out" in
+  */SHASUMS256.txt)
+    hash=$(printf '' | sha256sum | awk '{print $1}')
+    {
+      printf '%s  node-v26.13.1-linux-x64.tar.xz\n' "$hash"
+      printf '%s  node-v26.13.1-linux-arm64.tar.xz\n' "$hash"
+    } >"$out"
+    ;;
+  *) : >"$out" ;;
+esac
 EOF
   cat >"$minbin/tar" <<'EOF'
 #!/usr/bin/env bash
@@ -108,7 +122,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$dir" ] || exit 0
-bindir="$dir/node-v26.13.1-linux-x64/bin"
+bindir="$dir/node-v26.13.1-linux-${MOCK_ARCH:-x64}/bin"
 mkdir -p "$bindir"
 printf '#!/usr/bin/env bash\necho v26.13.1\n' >"$bindir/node"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$NPM_LOG"\n' >"$bindir/npm"
@@ -356,7 +370,7 @@ t_piped_install_fails() {
 
 t_no_deps_skips_network() {
   local marker="$case_dir/network-called"
-  for cmd in git curl; do
+  for cmd in git curl sudo npm; do
     cat >"$case_dir/bin/$cmd" <<EOF
 #!/usr/bin/env bash
 touch "$marker"
@@ -465,9 +479,23 @@ t_system_installs_all() {
   bash "$INSTALLER" --prefix "$PREFIX" --deps=system --yes >/dev/null 2>&1
   export PATH="$old_path"
   grep -q "apt-get install -y" "$SUDO_LOG"
-  grep -q "curl" "$APT_LOG"
+  grep -q "util-linux" "$APT_LOG"
   grep -q "node-v26.13.1-linux-x64.tar.xz" "$CURL_LOG"
+  grep -q "env PATH=" "$SUDO_LOG"
   grep -q "install -g @deepseek-ai/dsh" "$NPM_LOG"
+  [ -x "$DSH_NODE_BASE/bin/node" ]
+}
+
+t_system_arm64() {
+  local old_path=$PATH
+  export DSH_NODE_BASE="$case_dir/system"
+  export MOCK_UNAME=aarch64
+  export MOCK_ARCH=arm64
+  make_minbin
+  export PATH="$case_dir/minbin"
+  bash "$INSTALLER" --prefix "$PREFIX" --deps=system --yes >/dev/null 2>&1
+  export PATH="$old_path"
+  grep -q "node-v26.13.1-linux-arm64.tar.xz" "$CURL_LOG"
   [ -x "$DSH_NODE_BASE/bin/node" ]
 }
 
@@ -482,6 +510,109 @@ t_system_packages_require_yes() {
     return 1
   fi
   grep -q "Run: sudo apt-get" <<<"$out"
+}
+
+t_user_bootstraps_nvm_for_system_node() {
+  local nvm_bin="$HOME/.nvm/versions/node/v26.13.1/bin"
+  cat >"$case_dir/bin/node" <<'EOF'
+#!/usr/bin/env bash
+echo v26.13.1
+EOF
+  cat >"$case_dir/bin/npm" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "prefix" ]; then
+  echo /usr
+  exit 0
+fi
+printf '%s\n' "$*" >>"$SYSTEM_NPM_LOG"
+exit 1
+EOF
+  chmod +x "$case_dir/bin/node" "$case_dir/bin/npm"
+  export SYSTEM_NPM_LOG="$case_dir/system-npm.log"
+  : >"$SYSTEM_NPM_LOG"
+
+  mkdir -p "$nvm_bin"
+  cat >"$nvm_bin/node" <<'EOF'
+#!/usr/bin/env bash
+echo v26.13.1
+EOF
+  cat >"$nvm_bin/npm" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$NPM_LOG"
+EOF
+  chmod +x "$nvm_bin/node" "$nvm_bin/npm"
+
+  bash "$INSTALLER" --prefix "$PREFIX" --deps=user >/dev/null 2>&1
+  grep -q "install -g @deepseek-ai/dsh" "$NPM_LOG"
+  [ ! -s "$SYSTEM_NPM_LOG" ]
+}
+
+t_new_node_reinstalls_old_dsh() {
+  local nvm_bin="$HOME/.nvm/versions/node/v26.13.1/bin"
+  cat >"$case_dir/bin/dsh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$case_dir/bin/dsh"
+
+  export NVM_LOG="$case_dir/nvm.log"
+  : >"$NVM_LOG"
+  mkdir -p "$HOME/.nvm"
+  cat >"$HOME/.nvm/nvm.sh" <<'EOF'
+nvm() {
+  printf '%s\n' "$*" >>"$NVM_LOG"
+  if [ "$1" = "install" ]; then
+    local bin="$HOME/.nvm/versions/node/v26.13.1/bin"
+    mkdir -p "$bin"
+    printf '#!/usr/bin/env bash\necho v26.13.1\n' >"$bin/node"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$NPM_LOG"\n' >"$bin/npm"
+    chmod +x "$bin/node" "$bin/npm"
+  fi
+}
+EOF
+  bash "$INSTALLER" --prefix "$PREFIX" --deps=user >/dev/null 2>&1
+  grep -q "install -g @deepseek-ai/dsh" "$NPM_LOG"
+}
+
+t_nvm_clone_failure_is_clean() {
+  local status
+  export NVM_DIR="$HOME/.nvm"
+  cat >"$case_dir/bin/git" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$case_dir/bin/git"
+  set +e
+  bash "$INSTALLER" --prefix "$PREFIX" --deps=user >/dev/null 2>&1
+  status=$?
+  set -e
+  [ "$status" -eq 1 ]
+  [ ! -e "$NVM_DIR" ]
+}
+
+t_browser_missing_warns() {
+  local old_path=$PATH out
+  export DSH_NODE_BASE="$case_dir/system"
+  make_minbin
+  export PATH="$case_dir/minbin"
+  out=$(bash "$INSTALLER" --prefix "$PREFIX" --deps=none 2>&1)
+  export PATH="$old_path"
+  grep -q "No browser found" <<<"$out"
+}
+
+t_interactive_prompt_skip() {
+  local old_path=$PATH out
+  export DSH_NODE_BASE="$case_dir/system"
+  make_minbin
+  if ! command -v script >/dev/null 2>&1; then
+    export PATH="$old_path"
+    return 1
+  fi
+  out=$(printf '3\n' | script -qec "env PATH='$case_dir/minbin' bash '$INSTALLER' --prefix '$PREFIX'" /dev/null 2>&1)
+  export PATH="$old_path"
+  grep -q "Choice \[1\]" <<<"$out"
+  grep -q "Installed DSH" <<<"$out"
+  [ -x "$PREFIX/bin/dsh-launcher" ]
 }
 
 t_install_dsh_flag() {
@@ -520,8 +651,14 @@ run_case "non-interactive run defaults to user mode" t_noninteractive_defaults_u
 run_case "user mode reuses a supported nvm Node" t_user_reuses_supported_nvm
 run_case "user mode skips dsh when already present" t_user_skips_dsh_when_present
 run_case "user mode installs Node when missing" t_user_installs_node_when_missing
+run_case "user mode avoids an unwritable system npm" t_user_bootstraps_nvm_for_system_node
+run_case "new Node reinstalls an older dsh" t_new_node_reinstalls_old_dsh
+run_case "failed nvm clone leaves no partial directory" t_nvm_clone_failure_is_clean
 run_case "system mode installs packages, Node, and dsh" t_system_installs_all
+run_case "system mode maps aarch64 to linux-arm64" t_system_arm64
 run_case "system packages need --yes without a TTY" t_system_packages_require_yes
+run_case "missing browser warns without installing" t_browser_missing_warns
+run_case "interactive prompt can skip dependencies" t_interactive_prompt_skip
 run_case "--install-dsh runs npm install -g" t_install_dsh_flag
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install the DSH launcher for the current user. No sudo required.
+# Install the DSH launcher for the current user. Runs unprivileged by
+# default; system-wide dependency mode uses sudo.
 #
 # Run from a checkout of the repository.
 
@@ -32,7 +33,7 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [options]
 
-Install the DSH launcher for the current user. No sudo required.
+Install the DSH launcher for the current user.
 
 Options:
   --prefix DIR    Install under DIR (default: ~/.local)
@@ -83,6 +84,10 @@ while [ $# -gt 0 ]; do
       ;;
     --deps=*)
       DEPS_MODE=${1#--deps=}
+      [ -n "$DEPS_MODE" ] || {
+        usage >&2
+        exit 2
+      }
       shift
       ;;
     --no-deps)
@@ -189,7 +194,7 @@ version_supported() {
   major=${version%%.*}
   case "$major" in
     24) version_ge "$version" "24.22.3" ;;
-    26 | 27 | 28 | 29 | 30) version_ge "$version" "26.13.1" ;;
+    2[6-9] | [3-9][0-9]) version_ge "$version" "26.13.1" ;;
     *) return 1 ;;
   esac
 }
@@ -204,6 +209,9 @@ node_bin_supported() {
 node_supported_any() {
   local candidate nvm_dir="${NVM_DIR:-$HOME/.nvm}"
   if command -v node >/dev/null 2>&1 && node_bin_supported "$(command -v node)"; then
+    return 0
+  fi
+  if [ -x "$DSH_NODE_BASE/bin/node" ] && node_bin_supported "$DSH_NODE_BASE/bin/node"; then
     return 0
   fi
   if [ -x /usr/local/bin/node ] && node_bin_supported /usr/local/bin/node; then
@@ -221,8 +229,23 @@ dsh_available() {
   if command -v dsh >/dev/null 2>&1; then
     return 0
   fi
-  for candidate in "$nvm_dir"/versions/node/*/bin/dsh /usr/local/bin/dsh; do
+  for candidate in \
+    "$DSH_NODE_BASE/bin/dsh" \
+    "$nvm_dir"/versions/node/*/bin/dsh \
+    /usr/local/bin/dsh; do
     [ -x "$candidate" ] && return 0
+  done
+  return 1
+}
+
+browser_available() {
+  local browser
+  if [ -n "${BROWSER:-}" ]; then
+    return 0
+  fi
+  command -v xdg-open >/dev/null 2>&1 || return 1
+  for browser in firefox google-chrome chromium chromium-browser brave-browser microsoft-edge; do
+    command -v "$browser" >/dev/null 2>&1 && return 0
   done
   return 1
 }
@@ -295,18 +318,52 @@ install_nvm_if_needed() {
     warn "git is required to install nvm."
     return 1
   fi
+  local tmp="${NVM_DIR}.tmp.$$" log="${NVM_DIR}.clone.log" tag
+  rm -rf "$tmp"
   printf 'Installing nvm into %s...\n' "$NVM_DIR"
-  mkdir -p "$NVM_DIR"
-  git clone --depth 1 https://github.com/nvm-sh/nvm.git "$NVM_DIR" >/dev/null 2>&1
+  if ! git clone --depth 1 https://github.com/nvm-sh/nvm.git "$tmp" >"$log" 2>&1; then
+    warn "git clone failed; see $log"
+    rm -rf "$tmp"
+    return 1
+  fi
+  if (cd "$tmp" && git fetch --tags --depth 1 >/dev/null 2>&1); then
+    tag=$(git -C "$tmp" describe --tags --abbrev=0 2>/dev/null || true)
+    if [ -n "$tag" ]; then
+      git -C "$tmp" checkout -q "$tag" >/dev/null 2>&1 || true
+    fi
+  fi
+  if [ -e "$NVM_DIR" ] && [ ! -s "$NVM_DIR/nvm.sh" ]; then
+    mv "$NVM_DIR" "$NVM_DIR.broken-$(date +%Y%m%d%H%M%S)" || {
+      rm -rf "$tmp"
+      return 1
+    }
+  fi
+  rmdir "$NVM_DIR" 2>/dev/null || true
+  if ! mv "$tmp" "$NVM_DIR"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -f "$log"
 }
 
 bootstrap_user_node() {
-  local node_bin nvm_node
+  local node_bin nvm_node node_path npm_path prefix
   if command -v node >/dev/null 2>&1 &&
     node_bin_supported "$(command -v node)" &&
     command -v npm >/dev/null 2>&1; then
-    NPM_BIN=$(command -v npm)
-    return 0
+    node_path=$(readlink -f "$(command -v node)")
+    case "$node_path" in
+      "$NVM_DIR"/*)
+        NPM_BIN=$(command -v npm)
+        return 0
+        ;;
+    esac
+    npm_path=$(command -v npm)
+    prefix=$("$npm_path" prefix -g 2>/dev/null || true)
+    if [ -n "$prefix" ] && { [ -w "$prefix/lib/node_modules" ] || [ -w "$prefix" ]; }; then
+      NPM_BIN=$npm_path
+      return 0
+    fi
   fi
 
   nvm_node=$(find_supported_nvm_node || true)
@@ -331,7 +388,8 @@ install_dsh() {
   [ -n "$NPM_BIN" ] || NPM_BIN=$(command -v npm 2>/dev/null || true)
   [ -n "$NPM_BIN" ] || die "npm was not found. Install Node.js first."
   if [ "$DEPS_MODE" = system ]; then
-    sudo "$NPM_BIN" install -g @deepseek-ai/dsh || die "npm install failed."
+    sudo env "PATH=$(dirname "$NPM_BIN"):$PATH" "$NPM_BIN" install -g @deepseek-ai/dsh ||
+      die "npm install failed."
   else
     "$NPM_BIN" install -g @deepseek-ai/dsh || die "npm install failed."
   fi
@@ -372,13 +430,19 @@ install_system_packages() {
   cmd=(sudo apt-get install -y "${packages[@]}")
   if [ "$ASSUME_YES" -eq 1 ]; then
     printf 'Installing system packages: %s\n' "${packages[*]}"
-    "${cmd[@]}" || warn "System package installation failed."
+    "${cmd[@]}" || {
+      warn "System package installation failed."
+      warn "Run: ${cmd[*]}"
+    }
   elif [ -t 0 ] && [ -t 1 ]; then
     printf 'Install missing system packages (%s)? [y/N] ' "${packages[*]}"
     read -r answer || answer=""
     case "$answer" in
       y | Y | yes | YES)
-        "${cmd[@]}" || warn "System package installation failed."
+        "${cmd[@]}" || {
+          warn "System package installation failed."
+          warn "Run: ${cmd[*]}"
+        }
         ;;
       *)
         printf 'Skipped. Run: %s\n' "${cmd[*]}"
@@ -418,6 +482,17 @@ bootstrap_system_node() {
   if ! curl -fsSL "$url" -o "$tmp/node.tar.xz"; then
     rm -rf "$tmp"
     die "Could not download $url"
+  fi
+  if ! curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"; then
+    rm -rf "$tmp"
+    die "Could not download the Node checksum file."
+  fi
+  local expected actual
+  expected=$(grep " node-v$NODE_VERSION-linux-$arch.tar.xz\$" "$tmp/SHASUMS256.txt" | awk '{print $1}')
+  actual=$(sha256sum "$tmp/node.tar.xz" | awk '{print $1}')
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    rm -rf "$tmp"
+    die "Node tarball checksum verification failed."
   fi
   if ! sudo mkdir -p "$base/lib/nodejs" "$base/bin"; then
     rm -rf "$tmp"
@@ -526,27 +601,39 @@ install_files
 remove_legacy
 refresh_caches
 
-if command -v node >/dev/null 2>&1; then
-  if ! node_bin_supported "$(command -v node)"; then
-    warn "Node $(node --version 2>/dev/null) does not satisfy DSH's requirement."
-    warn "Install Node 24.22.3+ in the 24.x series, or 26.13.1+."
-  fi
-else
-  warn "Node.js was not found. DSH requires Node 24.22.3+ in the 24.x series, or 26.13.1+."
-fi
-
 if [ "$INSTALL_DSH" -eq 1 ] && [ "$DEPS_MODE" = none ]; then
   if ! command -v npm >/dev/null 2>&1; then
     die "npm was not found. Install Node.js first."
   fi
   printf 'Installing @deepseek-ai/dsh...\n'
   npm install -g @deepseek-ai/dsh || die "npm install failed."
-  if ! command -v dsh >/dev/null 2>&1; then
-    warn "dsh was installed but is not on PATH yet; the launcher checks nvm bins at startup."
+fi
+
+if [ "$DEPS_MODE" = none ]; then
+  compute_missing
+  if [ ${#MISSING[@]} -gt 0 ]; then
+    missing_list=$(printf '%s, ' "${MISSING[@]}")
+    missing_list=${missing_list%, }
+    printf 'Missing requirements: %s\n' "$missing_list"
+    if ! dsh_available; then
+      printf 'Install dsh with: npm install -g @deepseek-ai/dsh\n'
+    fi
+    printf 'Re-run without --deps=none to install them.\n'
   fi
-elif ! command -v dsh >/dev/null 2>&1; then
-  warn "dsh was not found on PATH. Install it with: npm install -g @deepseek-ai/dsh"
-  warn "The launcher also checks nvm's node bins at startup."
+else
+  if ! node_supported_any; then
+    warn "Node.js satisfying DSH was not found after installation."
+    warn "Install Node 24.22.3+ in the 24.x series, or 26.13.1+."
+  fi
+  if ! dsh_available; then
+    warn "dsh was not found after installation."
+    warn "Install it with: npm install -g @deepseek-ai/dsh"
+  fi
+fi
+
+if ! browser_available; then
+  warn "No browser found. The launcher will print the URL instead."
+  warn "Install one, for example: sudo apt-get install firefox"
 fi
 
 printf 'Installed %s to %s\n' "$APP_NAME" "$PREFIX"

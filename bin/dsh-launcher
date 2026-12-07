@@ -150,7 +150,7 @@ pids_with_launch_id() {
     pid=${proc#/proc/}
     [ "$pid" = "$$" ] && continue
     [ -r "$proc/environ" ] || continue
-    if { tr '\0' '\n' <"$proc/environ"; } 2>/dev/null | grep -qx "DSH_LAUNCH_ID=$id"; then
+    if { tr '\0' '\n' <"$proc/environ"; } 2>/dev/null | grep -qx "DSHLAUNCH_ID=$id"; then
       printf '%s\n' "$pid"
     fi
   done
@@ -158,7 +158,8 @@ pids_with_launch_id() {
 
 # Real dsh can detach into its own session under systemd, so the leader PID
 # and its group are not enough. Every process started for this launch inherits
-# DSH_LAUNCH_ID; find them by that marker and stop them.
+# DSHLAUNCH_ID; find them by that marker and stop them. The name deliberately
+# avoids the DSH_ prefix, which dsh scrubs from child environments.
 stop_by_launch_id() {
   local id=$1 pid found=0
   [ -n "$id" ] || return 0
@@ -235,36 +236,30 @@ open_url() {
 
 resolve_dsh() {
   local best candidate
-  DSH_BIN=$(command -v dsh 2>/dev/null || true)
-  if [ -n "$DSH_BIN" ]; then
-    return 0
-  fi
-
   NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
   export NVM_DIR
+
   if [ -s "$NVM_DIR/nvm.sh" ]; then
     # shellcheck source=/dev/null
     . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 || true
-    DSH_BIN=$(command -v dsh 2>/dev/null || true)
-    if [ -n "$DSH_BIN" ]; then
-      return 0
-    fi
   fi
 
+  # Prefer the newest nvm Node even when PATH or nvm.sh points at an older one.
   best=$(
     for candidate in "$NVM_DIR"/versions/node/*/bin/dsh; do
-      [ -e "$candidate" ] || continue
+      [ -x "$candidate" ] || continue
       printf '%s\n' "$candidate"
     done | sort -V | tail -n 1
   )
-  if [ -n "$best" ] && [ -x "$best" ]; then
+  if [ -n "$best" ]; then
     DSH_BIN=$best
     PATH="$(dirname "$best"):$PATH"
     export PATH
     return 0
   fi
 
-  return 1
+  DSH_BIN=$(command -v dsh 2>/dev/null || true)
+  [ -n "$DSH_BIN" ]
 }
 
 start_server() {
@@ -305,7 +300,7 @@ start_server() {
   printf '%s\n' "$launch_id" >"$LAUNCH_ID_FILE"
   chmod 600 "$LAUNCH_ID_FILE" 2>/dev/null || true
 
-  DSH_LAUNCH_ID="$launch_id" setsid "$DSH_BIN" web --no-open >>"$LOG_FILE" 2>&1 </dev/null 9>&- &
+  DSHLAUNCH_ID="$launch_id" setsid "$DSH_BIN" web --no-open >>"$LOG_FILE" 2>&1 </dev/null 9>&- &
   pid=$!
   start=$(process_starttime "$pid" 2>/dev/null || true)
   printf '%s %s %s\n' "$pid" "${start:-0}" "$BOOT_ID" >"$PID_FILE"

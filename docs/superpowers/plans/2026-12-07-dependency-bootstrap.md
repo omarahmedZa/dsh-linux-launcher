@@ -41,7 +41,7 @@
 - `--deps=user|system|none`, `--no-deps`, `--yes`.
 - Functions: `version_supported`, `node_bin_supported`, `node_supported_any`, `select_deps_mode`.
 
-- [ ] **Step 1: Add failing tests**
+- [x] **Step 1: Add failing tests**
 
 In `tests/install.test.sh`:
 - `install_app` adds `--no-deps` by default.
@@ -49,21 +49,21 @@ In `tests/install.test.sh`:
 - `t_noninteractive_defaults_user`: run without `--deps` and without a TTY, assert output contains `using user-local mode` (or equivalent) and a stub nvm is consulted.
 - `t_invalid_deps_mode`: `--deps=bogus` exits 2.
 
-- [ ] **Step 2: Run to see failures**
+- [x] **Step 2: Run to see failures**
 
 Run: `bash tests/install.test.sh`
 Expected: new cases FAIL.
 
-- [ ] **Step 3: Implement flags and detection**
+- [x] **Step 3: Implement flags and detection**
 
 Add `DEPS_MODE`, `ASSUME_YES`; parse `--deps=*`, `--deps <mode>`, `--no-deps`, `--yes`. Refactor version checking into `version_supported <version>` and `node_bin_supported <path>`. `select_deps_mode` prints the missing summary, prompts only when `[ -t 0 ] && [ -t 1 ]`, and otherwise selects `user`.
 
-- [ ] **Step 4: Run tests**
+- [x] **Step 4: Run tests**
 
 Run: `bash tests/install.test.sh`
 Expected: new cases PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add install.sh tests/install.test.sh
@@ -81,26 +81,26 @@ git commit -m "feat: add dependency mode selection to installer"
 - `install_dsh` uses `NPM_BIN`.
 - `NODE_JUST_INSTALLED` forces a dsh install.
 
-- [ ] **Step 1: Add failing tests**
+- [x] **Step 1: Add failing tests**
 
 - `t_user_reuses_supported_nvm`: create fake `nvm.sh`, `versions/node/v26.13.1/bin/node`, and `npm`; no dsh; run `--deps=user`; assert npm received `install -g @deepseek-ai/dsh` and nvm install was not called.
 - `t_user_installs_node_when_missing`: fake `nvm()` creates the Node tree on `install 26.13.1`; assert nvm install called and npm install ran.
 
-- [ ] **Step 2: Run to see failures**
+- [x] **Step 2: Run to see failures**
 
 Run: `bash tests/install.test.sh`
 Expected: both FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Source `$NVM_DIR/nvm.sh`; clone nvm with git if missing; reuse the highest supported nvm Node; otherwise `nvm install 26.13.1`; set `NPM_BIN`; install dsh unless it already resolves and Node was not newly installed.
 
-- [ ] **Step 4: Run tests and shellcheck**
+- [x] **Step 4: Run tests and shellcheck**
 
 Run: `bash tests/install.test.sh && shellcheck install.sh`
 Expected: PASS, clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add install.sh tests/install.test.sh
@@ -117,27 +117,27 @@ git commit -m "feat: bootstrap Node and dsh user-locally"
 - `DSH_NODE_BASE` (default `/usr/local`).
 - `install_system_packages`, `bootstrap_system_node`.
 
-- [ ] **Step 1: Add failing tests**
+- [x] **Step 1: Add failing tests**
 
 - `t_system_packages_confirmed`: stub `sudo` and `apt-get`; run `--deps=system --yes`; assert `apt-get install -y` called with missing package names.
 - `t_system_packages_not_confirmed`: non-TTY without `--yes`; assert no sudo call and the command is printed.
 - `t_system_node_uses_base`: stub `curl`, `tar`, `sudo`, `uname`; set `DSH_NODE_BASE` to a temp dir; run `--deps=system`; assert the tarball URL contains `linux-x64` and a supported fake Node is installed.
 
-- [ ] **Step 2: Run to see failures**
+- [x] **Step 2: Run to see failures**
 
 Run: `bash tests/install.test.sh`
 Expected: new cases FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Map commands to apt packages; build one package list; run after `--yes` or an interactive confirmation; otherwise print. Download, extract, and symlink Node into `DSH_NODE_BASE`; install dsh with that npm via `sudo`.
 
-- [ ] **Step 4: Run tests and shellcheck**
+- [x] **Step 4: Run tests and shellcheck**
 
 Run: `bash tests/install.test.sh && shellcheck install.sh`
 Expected: PASS, clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add install.sh tests/install.test.sh
@@ -150,25 +150,25 @@ git commit -m "feat: support system-wide dependency installation"
 - Modify: `bin/dsh-launcher`
 - Test: `tests/launcher.test.sh`, `tests/helpers/fake-dsh`
 
-- [ ] **Step 1: Add failing test**
+- [x] **Step 1: Add failing test**
 
 Create nvm Node 20 and 26 bins, both symlinked to `fake-dsh`; make `fake-dsh` append `$0` to `FAKE_DSH_PATH_LOG`; run the launcher and assert the path contains `v26.13.1`.
 
-- [ ] **Step 2: Run to see failure**
+- [x] **Step 2: Run to see failure**
 
 Run: `bash tests/launcher.test.sh`
 Expected: new case FAIL (v20 chosen).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Select `ls -1d "$NVM_DIR"/versions/node/*/bin/dsh | sort -V | tail -n1`, verify executable, export its bin directory.
 
-- [ ] **Step 4: Run tests**
+- [x] **Step 4: Run tests**
 
 Run: `bash tests/launcher.test.sh`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add bin/dsh-launcher tests/launcher.test.sh tests/helpers/fake-dsh
@@ -180,20 +180,20 @@ git commit -m "fix: prefer the newest nvm Node"
 **Files:**
 - Modify: `README.md`
 
-- [ ] **Step 1: Document modes and flags**
+- [x] **Step 1: Document modes and flags**
 
 Add the prompt, mode table, `--deps`, `--yes`, what user/system install, and the browser caveat.
 
-- [ ] **Step 2: Full local gate**
+- [x] **Step 2: Full local gate**
 
 Run: `bash -n ... && shellcheck ... && bash tests/desktop.test.sh && bash tests/launcher.test.sh && bash tests/install.test.sh`
 Expected: green.
 
-- [ ] **Step 3: Real run**
+- [x] **Step 3: Real run**
 
 Run `./install.sh` on this machine; since Node/dsh exist, assert no network/sudo call (no `Backed up` changes, no prompt), then `gtk-launch dsh`, `--status`, `--stop`.
 
-- [ ] **Step 4: Commit and push**
+- [x] **Step 4: Commit and push**
 
 ```bash
 git add README.md docs
@@ -201,6 +201,6 @@ git commit -m "docs: document dependency installation"
 git push origin main
 ```
 
-- [ ] **Step 5: Verify CI**
+- [x] **Step 5: Verify CI**
 
 Watch the new run to completion.
